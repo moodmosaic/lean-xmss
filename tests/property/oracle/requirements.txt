@@ -1,0 +1,20 @@
+# What the oracles import.
+#
+#     python3 -m venv .venv
+#     .venv/bin/pip install -r oracle/requirements.txt
+#     .venv/bin/pip install --no-deps ethereum-execution==2.20.0
+#
+# pycryptodome provides the hashes of every oracle, as it does those of
+# the scheme in the specification.
+pycryptodome==4.5.0
+# The EVM driver runs the verifier in the Python execution specs (EELS).
+# It is installed without its dependencies, in the second step above: it
+# pins coincurve below 21, which does not build everywhere, and runs with
+# the versions here.
+ethereum-types==0.4.1
+ethereum-rlp==0.1.7
+platformdirs==4.14.7
+typing-extensions==4.15.0
+coincurve==21.0.0
+py-ecc==8.0.0
+cryptography==50.0.2

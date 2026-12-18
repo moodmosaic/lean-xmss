@@ -1,0 +1,96 @@
+# Property tests
+
+Property tests of leanXMSS, written with
+[lean-hedgehog](https://github.com/hedgehogqa/lean-hedgehog).  A driver
+generates inputs, runs the Lean specification over Keccak-f[1600], and requires
+the same answer of the Python reference signer, the EVM verifier or the
+repository's own checks.
+
+## Drivers
+
+| Driver | Holds | To |
+| --- | --- | --- |
+| `hash-property` | `Scheme/Keccak.lean`, `Scheme/Shake.lean` | hashlib, pycryptodome, FIPS 202 |
+| `spec-property` | each function of `Scheme/Spec.lean`, its search and its costs | `evm/xmss.py`; `scripts/scheme.py` |
+| `evm-property` | the answer, every KECCAK256 input and the gas of `evm/bytecode/leanxmss.hex` | `Spec.verify`, `evm/xmss.py`, a decoder model |
+| `gate-property` | `scripts/check.py` on this tree and on one-change copies | a change of one file |
+| `slow-property` | whole signatures of the 1,024-leaf pruned key at leaves 0, 235, 1023 | `evm/xmss.py`, the repository vector |
+
+The EVM driver also runs the stateful scenario of
+`Property/Evm/Game.lean` (a key over leaves `0..=15` signs fresh leaves, signs
+again at later randomizers, and has bits flipped; the model says which bytes
+are valid signatures).  `MADHOUSE=1` runs it as random sequences.
+
+## Start here
+
+| Task | Read |
+| --- | --- |
+| See what was tested and what found | [findings/](findings/) |
+| Read a property | [Property/](Property/) |
+| See how a key, signature or call is drawn | [Property/Evm/Call.lean](Property/Evm/Call.lean) |
+| See where an answer comes from | [oracle/](oracle/) |
+
+This is a Lake package of its own.  Nothing under `formal/`, `evm/` or
+`scripts/` is changed.
+
+## Run
+
+```sh
+(cd formal && lake exe cache get && lake build Scheme.Spec)  # once
+(cd evm && make build)                                      # once: geas, for check.py
+cd tests/property
+python3 -m venv .venv
+.venv/bin/pip install -r oracle/requirements.txt
+.venv/bin/pip install --no-deps ethereum-execution==2.20.0
+lake exe hash-property      # 100 cases of each property
+lake exe spec-property
+lake exe evm-property
+lake exe gate-property
+lake exe slow-property
+```
+
+The EVM oracle reads `evm/bytecode/leanxmss.hex`; it needs no `forge build`.
+`gate-property` runs `scripts/check.py`, which runs `make -C evm check`; that
+needs the pinned geas binary from `make build` (or Go to install it).
+
+| Variable | Effect |
+| --- | --- |
+| `HEDGEHOG_ONLY` | run the properties whose names hold one of these parts |
+| `HEDGEHOG_RECHECK` | run again the one case that a failure report names |
+| `HEDGEHOG_SHRINK_TRIES` | the shrinks a failing property may try, 0 for none |
+| `MADHOUSE=1` | run the EVM scenario as random sequences |
+| `LEANXMSS_ORACLE_PYTHON` | the interpreter for the oracle processes |
+
+A report gives the share of each kind of case.  Minimums are asked from 300
+cases (100 sequences of the scenario); a shorter run says from which count
+they are asked.
+
+## Findings
+
+| # | Finding | Where |
+| --- | --- | --- |
+| 1 | `xmss.py` uses `assert`: under `python3 -O` it accepts a 31-byte seed and signs a wrong message length or out-of-range leaf, producing invalid signatures | [spec.md](findings/spec.md) |
+| 2 | `wots_pk_from_sig` on more than `V` values raises `IndexError`; the specification hashes the extra chunks with digit 0 | [spec.md](findings/spec.md) |
+| 3 | `chunks(x, 0)` returns one chunk in Lean and raises in Python | [spec.md](findings/spec.md) |
+| 4 | `adrs` fields past their width truncate in Lean and raise in Python | [spec.md](findings/spec.md) |
+| 5 | `scripts/check.py` does not pin `xmss.py`'s `TAG`, `KEYS` or `SURROGATE`; changing them leaves its checks green | [gate.md](findings/gate.md) |
+| 6 | `scripts/check.py` does not check the README runtime figure | [gate.md](findings/gate.md) |
+
+Findings 1 to 4 and 6 are properties in groups that must fail; finding 5 is
+one property per mutation there.  The EVM driver found no disagreement, on
+the vectors, on generated signatures and mutations, on every KECCAK256 input,
+on the ABI decoder model, or on gas.  [evm.md](findings/evm.md) lists what it
+holds; [sweeps.md](findings/sweeps.md) lists the mutation controls.
+
+## Not covered
+
+- Key generation over all `2^32` leaves in Lean; the proofs' bridge states
+  equality, and its pieces (`keys`, `wotsPk`, `merkle`, `treeNode`, `climb`)
+  are held to the Python oracle.
+- Signing at leaves whose `CACHED = 10` block does not start at 0 in Lean;
+  the Python signer and the verifier are tested there.
+- `merkle` heights above 4.
+- The constructor, CREATE2 and the Solidity wrapper; `make -C evm test`
+  covers them.
+- Glamsterdam gas changes, and the full `lake build` of `formal/`.
+- The residual proof and security questions of `audit/audit-scope.md`.
