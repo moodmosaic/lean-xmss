@@ -1,0 +1,139 @@
+# What the specification driver found
+
+`spec-property` holds each function of `formal/Scheme/Spec.lean`, run over
+`Keccak.keccakF1600`, to `evm/xmss.py` on native hashes, and to the numbers of
+`scripts/scheme.py`.
+
+At 100 cases per property it also checks:
+
+- `be` and `toNat` at widths 0 to 40, including numbers past their width;
+- `adrs` at each field, within and past its bytes;
+- `th`, `treeNode`, `secrets`, `wotsSecrets`, `wotsPk`, `chain`, `digits`;
+- `merkle` at heights 0 to 4 on aligned forests, and `climb`;
+- key derivation (`keys`) at any 32-bit range and seed length 0 to 64;
+- the randomizer search from any start and 0 to 20 attempts, including the
+  wrap at `2^160 - 5` with a message whose digest at `R = 0` is a codeword;
+- the three vectors of `formal/Tests/Spec.lean`, every mutation field, and
+  wrong lengths of a key, message and signature;
+- `wotsPkFromSig` on exact and arbitrary value strings;
+- that `sign` refuses a wrong message length or leaf index before hashing;
+- the permutation calls of each function against `scripts/scheme.py`.
+
+All of these agree on every valid domain.  Four edges of the Python reference
+and two gaps of the consistency check do not.
+
+## 1. `evm/xmss.py`: argument checks are `assert`s, removed by `python3 -O`
+
+`evm/xmss.py` validates `keygen_range` (line 173) and `sign` (line 188) with
+`assert`.  Python removes `assert` under `-O`:
+
+```sh
+python3 -O -c 'import sys; sys.path.insert(0, "evm"); import xmss; \
+  pk, sk = xmss.keygen_range(bytes(32), 0, 0); \
+  print(xmss.verify(pk, bytes(39), xmss.sign(sk, 0, bytes(39)))); \
+  print(xmss.verify(pk, bytes(40), xmss.sign(sk, 5, bytes(40))))'
+```
+
+The script returns a signature for a 39-byte message and for leaf 5 of a
+one-leaf key, and `xmss.verify` returns `False` for both.  `keygen_range` also
+accepts a 31-byte seed, while the specification's seed is 32 bytes and the
+Python reference documents 32.  In normal mode the same calls raise
+`AssertionError`; the specification's `sign` returns `none`.  The CI workflow
+runs `python3 -O scripts/check.py`, which never calls `keygen_range` or `sign`.
+
+Property: `the Python signer refuses bad arguments under -O` and
+`the Python signer refuses a bad length by raising`, in
+`Property/Spec.lean`, findings group.  To see either fail alone:
+
+```sh
+HEDGEHOG_ONLY='-O' lake exe spec-property 1
+HEDGEHOG_ONLY='bad length' lake exe spec-property 1
+```
+
+Suggested fix: replace both `assert`s with explicit `ValueError` checks and
+exercise the invalid arguments under `-O`.
+
+## 2. `wots_pk_from_sig` on more than `V` chain values raises `IndexError`
+
+The specification's `wotsPkFromSig` (line 134 of
+`formal/Scheme/Spec.lean`) chunks `values` and hashes every chunk, using
+`x.getD i 0` (digit 0) past the `V = 80` digits.  The Python reference
+`wots_pk_from_sig` (line 139 of `evm/xmss.py`) iterates
+`enumerate(values)` and indexes `x[i]`, so a longer value string raises
+`IndexError list index out of range`.
+
+Not reachable through `verify`, which passes exactly one chunk per chain, but
+the public helper differs from the specification.
+
+Property: `a longer value string in wotsPkFromSig agrees`, in
+`Property/Spec.lean`, findings group.
+
+## 3. `chunks(x, 0)`: the specification returns one chunk, Python raises
+
+`formal/Scheme/Spec.lean` line 83 defines `chunks` as `x.toChunks size`.  Lean's
+`List.toChunks` with size 0 returns `[x]`.  `evm/xmss.py` line 100 defines
+`range(0, len(x), 0)`, which raises `ValueError: range() arg 3 must not be
+zero`.  Both are total at the scheme's `size = N = 20`; the helper differs at
+zero.
+
+Property: `chunks with size zero agrees`, in `Property/Spec.lean`, findings
+group.
+
+## 4. `adrs`: the specification truncates a field past its width, Python raises
+
+`be width x` writes `x` modulo `256^width`, so `adrs 256 0 0 0` and
+`adrs 0 (2^32) 0 0` return 22 bytes in the specification.  `evm/xmss.py`'s
+`adrs` (line 85) builds each field with `bytes([typ])` and `be32`, so it raises
+`ValueError` or `OverflowError` on the same values.  The scheme always passes
+fields in range; this is a public helper boundary.
+
+Property: `an address field past its width agrees`, in `Property/Spec.lean`,
+findings group.
+
+## 5. `scripts/check.py` does not pin the Python signer's key-derivation inputs
+
+`scripts/check.py` pins `N`, `V`, `W`, `T`, `H`, `MSG_LEN`, `SIG`, `ATTEMPTS`
+and `FRAME` of `evm/xmss.py` against `scripts/scheme.py`, and the context
+against `formal/Scheme/Spec.lean`, but not `TAG`, `KEYS` or `SURROGATE` of
+`xmss.py`.  Each of these one-line changes leaves `python3 scripts/check.py`,
+`python3 -O scripts/check.py` and `make -C evm test` passing:
+
+- `TAG = b"leanXMSS"` to `TAG = b"leanXmsS"`;
+- `KEYS = 9` to `KEYS = 10`;
+- `SURROGATE = 8` to `SURROGATE = 7`.
+
+The Python signer then derives a different `P || SK.prf` (or different
+surrogates and paths) from the specification and the vectors, and no check
+compares the signer's key generation with `formal/Tests/Spec.lean`'s key
+vectors.  A check that hashes the keys of one seed at range `0..=1023` and
+compares them with the vector would close it; pinning the three constants
+to `scheme.py` closes it directly.
+
+Property: the findings group of `Property/Gate.lean`, one property per
+mutation.
+
+## 6. `scripts/check.py` does not check the README figures
+
+Changing `905 B` to `906 B` in `README.md` leaves `scripts/check.py` passing.
+The commit that added a README check was superseded by the Geas rewrite; the
+script now checks the runtime length and codehash in the wrapper and bytecode,
+but not the prose figures.
+
+Property: `the check catches a change of runtime bytes in README` in the
+findings group of `Property/Gate.lean`.
+
+## Clean checks
+
+No disagreement was found between the specification and `evm/xmss.py` on:
+
+- Keccak-256 and SHAKE256 at every message length and output length drawn,
+  including the empty input, exact block multiples and one-byte-short blocks;
+- `randomizer` from any start, including the wrap at the top of the 160-bit
+  field and the off-by-one between `attempts = 5` and `attempts = 6`;
+- `sign` at leaves 0, 235 and 1023 of the pruned key over `0..=1023`, against
+  the Python signer and the repository vector (`slow-property`);
+- the verifier on the repository vectors, random mutations, digit sums off by
+  one and a root one bit away;
+- the permutation costs of verification (126 permutations, 114 Keccak-256
+  calls), key generation (266 * 2^32), signing fixed cost (272,556) and the
+  search bound (9,627,535).

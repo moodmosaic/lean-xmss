@@ -1,0 +1,46 @@
+# Property tests of leanXMSS, written with lean-hedgehog.
+# A separate package outside formal/, so the proofs gain no dependency.
+name = "leanXmssProperty"
+# The dependencies of formal/ are already fetched and built there.
+packagesDir = "../../formal/.lake/packages"
+defaultTargets = []
+
+[leanOptions]
+autoImplicit = false
+
+[[require]]
+name = "leanxmss"
+path = "../../formal"
+
+# lean-hedgehog v0.4.0.
+[[require]]
+name = "hedgehog"
+git = "https://github.com/hedgehogqa/lean-hedgehog"
+rev = "5caf9df314755b81977caf17eee759d258cb9b06"
+
+[[lean_lib]]
+name = "Support"
+
+[[lean_lib]]
+name = "Property"
+globs = ["Property.+"]
+
+[[lean_exe]]
+name = "hash-property"
+root = "Property.Hash"
+
+[[lean_exe]]
+name = "spec-property"
+root = "Property.Spec"
+
+[[lean_exe]]
+name = "evm-property"
+root = "Property.Evm"
+
+[[lean_exe]]
+name = "gate-property"
+root = "Property.Gate"
+
+[[lean_exe]]
+name = "slow-property"
+root = "Property.Slow"

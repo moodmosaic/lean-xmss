@@ -1,0 +1,318 @@
+import Property.Evm.Game
+import Hedgehog
+
+/-!
+# The EVM verifier against the specification
+
+`evm/bytecode/leanxmss.hex` is the deployed runtime, assembled from
+`evm/asm/main.eas`.  Its Foundry tests are vectors that `evm/xmss.py` made.
+
+Here the bytecode runs in the Python execution specs (`oracle/evm.py`), and
+its answer is held to `Spec.verify`, run over Keccak-f[1600], on generated
+calls:
+
+* signatures of keys at edge leaf indices and random ones, at the least
+  randomizer and at later ones;
+* signatures changed in one field, signed for another root, cut or extended;
+* call data in the canonical `abi.encodeCall` encoding, and malformed or
+  non-canonical forms, against an independent decoder model;
+* calls with value and calls with a changed selector.
+
+The inputs of every KECCAK256 that the verifier runs are compared with the
+Keccak-256 inputs of `Spec.verify`, so a byte that the verifier hashes and the
+specification does not is seen even when both refuse.
+
+```
+lake exe evm-property             # 100 cases of each.
+lake exe evm-property 2000
+```
+-/
+
+open Hedgehog Support
+
+namespace EvmProperty
+
+open leanXMSS leanXMSS.Spec
+
+def boolText (b : Bool) : String := if b then "true" else "false"
+
+def boundFrom (oracle : Oracle) : IO Nat := do
+  let text ← oracle.askIO ["bound"]
+  match text.toNat? with
+  | some n => pure n
+  | none => throw (IO.userError s!"the oracle gave no bound: {text}")
+
+/-- The hashes of an accepting verification: the digest, the chains, the leaf
+and the 32 nodes. -/
+def acceptingHashes : Nat := 114
+
+def digestHashes : Nat := 1
+
+def checkVectors (oracle : Oracle) (selector : List UInt8) (bound : Nat) : Property IO := propertyM do
+  pure do
+    for (kind, word_) in [("vector", "vector"), ("formalvector", "formalvector")] do
+      let countText ← oracle.ask [kind ++ "count"]
+      let count := countText.toNat?.getD 0
+      ensure (count ≥ 3) s!"{kind} has {count} vectors"
+      for i in List.range count do
+        let answer ← oracle.ask [word_, toString i]
+        match answer.splitOn "\t" with
+        | [label_, pk, m, sig] =>
+          match unhex? pk, unhex? m, unhex? sig with
+          | some pk, some m, some sig =>
+            annotate s!"{kind} {i}: {label_}"
+            let (lean, calls) := runLogged (verify pk m sig)
+            lean === true
+            calls.count === 126
+            calls.other === 0
+            let leanInputs ← hashInputs calls
+            ensure (leanInputs.length == acceptingHashes) "a vector has another hash count"
+            let answer ← oracle.ask ["verify", hex pk, hex m, hex sig]
+            answer === "true\ttrue"
+            let result ← callVerifier oracle (encodeCanonical selector ⟨pk, m, sig⟩)
+            result.status === "ok"
+            result.output === word 1
+            ensure (result.gas + callOverhead ≤ bound)
+              s!"the call uses {result.gas + callOverhead} gas, and the bound is {bound}"
+            ensure (result.inputs == leanInputs)
+              s!"the verifier hashes other inputs than the specification: {result.inputs.length} against \
+                {leanInputs.length}"
+          | _, _, _ => failWith s!"the oracle answered {answer.take 200}"
+        | _ => failWith s!"the oracle answered {answer.take 200}"
+
+/-- The verifier on any signature, canonical encoded: the answer and every
+hash input of the specification, and the Python reference. -/
+def answersAsSpec (oracle : Oracle) (selector : List UInt8) (bound : Nat) : Property IO :=
+  propertyM do
+    let key ← forAll genKey
+    let m ← forAllWith hex genMessage
+    let change ← forAll genChange
+    pure do
+      let (t, signed) ← materialize oracle key m change
+      annotate s!"pk {hex t.pk}, m {hex t.m}, sig length {t.sig.length}"
+      match change with
+      | .none => label "unchanged"
+      | .resign skip =>
+        label s!"another randomizer, skip {skip}"
+        cover 3 "signed at a later randomizer" (skip > 0 && signed)
+      | .rootBit bit =>
+        label s!"the root differs in bit {bit}"
+        cover 1 "signed under another root" (!signed)
+      | .flipSig pos _ =>
+        label s!"a bit of the signature at {pos} flipped"
+      | .flipMessage pos _ => label s!"a bit of the message at {pos} flipped"
+      | .flipKey pos _ => label s!"a bit of the key at {pos} flipped"
+      | .swap .. => label "two parts of the signature exchanged"
+      | .cut count => label s!"the signature cut by {count} bytes"
+      | .extend bytes => label s!"the signature extended by {bytes.length} bytes"
+      let (lean, calls) := runLogged (verify t.pk t.m t.sig)
+      let leanInputs ← hashInputs calls
+      lean === signed
+      classify "the verifier accepts" lean
+      classify "the verifier stops at the digest" (leanInputs.length = digestHashes)
+      classify "the verifier reaches the root" (leanInputs.length = acceptingHashes)
+      ensure (calls.count == (leanInputs.map fun b => b.length / 136 + 1).sum)
+        "the permutation calls are not those of the hash inputs"
+      calls.other === 0
+      let answer ← oracle.ask ["verify", hex t.pk, hex t.m, hex t.sig]
+      match answer.splitOn "\t" with
+      | [a, b] =>
+        boolText lean === a
+        ensure (a == b) "xmss.py and the reference verifier differ"
+      | _ => failWith s!"the oracle answered {answer}"
+      let result ← callVerifier oracle (encodeCanonical selector t)
+      result.status === "ok"
+      result.output === word (if lean then 1 else 0)
+      ensure (result.gas + callOverhead ≤ bound)
+        s!"the call uses {result.gas + callOverhead} gas, and the bound is {bound}"
+      ensure (result.inputs == leanInputs)
+        s!"the verifier hashes other inputs than the specification: {result.inputs.length} against \
+          {leanInputs.length}"
+
+/-- A signature under the key whose root differs in one bit reaches the original
+root, so only the comparison of the roots refuses it, on every bit. -/
+def rootCompared (oracle : Oracle) (selector : List UInt8) (bound : Nat) : Property IO :=
+  propertyM do
+    let key ← forAll genKey
+    let m ← forAllWith hex genMessage
+    let bit ← forAll (Gen.nat (.constant 0 (8 * N - 1)))
+    pure do
+      let (t, _) ← materialize oracle key m (.rootBit bit)
+      annotate s!"bit {bit}, pk {hex t.pk}, m {hex t.m}"
+      cover 1 "the first byte of the root" (bit / 8 = 0)
+      cover 1 "the last byte of the root" (bit / 8 = N - 1)
+      let (lean, calls) := runLogged (verify t.pk t.m t.sig)
+      lean === false
+      calls.count === 126
+      let leanInputs ← hashInputs calls
+      leanInputs.length === acceptingHashes
+      let result ← callVerifier oracle (encodeCanonical selector t)
+      result.status === "ok"
+      result.output === word 0
+      ensure (result.gas + callOverhead ≤ bound)
+        s!"the call uses {result.gas + callOverhead} gas, and the bound is {bound}"
+      ensure (result.inputs == leanInputs)
+        s!"the verifier hashes other inputs than the specification: {result.inputs.length} against \
+          {leanInputs.length}"
+
+/-! ### ABI edge cases against a decoder model -/
+
+/-- What is done to the canonical call data. -/
+inductive AbiChange where
+  | clean
+  | flip (pos bit : Nat)
+  | setByte (pos : Nat) (value : UInt8)
+  | trailing (junk : List UInt8)
+  | dropEnd (count : Nat)
+  | offset (slot : Nat) (value : Nat)
+  | length (slot : Nat) (value : Nat)
+  | padding (pos : Nat) (value : UInt8)
+  | gap (junk : List UInt8)
+  | wrongLengths (pkLen mLen sigLen : Nat)
+  | selector (pos : Nat) (value : UInt8)
+  | value (wei : Nat)
+  deriving Repr
+
+def genAbiChange : Gen AbiChange := do
+  let bit ← Gen.nat (.constant 0 7)
+  let nonzero ← Gen.integral (.constant 1 255)
+  Gen.frequency [
+    (4, pure .clean),
+    (3, do let pos ← Gen.nat (.constant 0 2595); pure (.flip pos bit)),
+    (2, do let pos ← Gen.nat (.constant 0 2595); pure (.setByte pos nonzero)),
+    (1, .trailing <$> genBytes (.linear 1 8)),
+    (1, .dropEnd <$> Gen.nat (.constant 1 16)),
+    (1, do
+      let slot ← Gen.nat (.constant 0 2)
+      .offset slot <$> Gen.element [0, 1, 0x20, 0x40, 0x60, 0xc0, 0x120, 0x140, 0x100,
+        0x124, 0x200, 2 ^ 64 - 1, 2 ^ 256 - 1]),
+    (1, do
+      let slot ← Gen.nat (.constant 0 2)
+      .length slot <$> Gen.element [0, 1, 39, 40, 41, 2263, 2264, 2265, 2 ^ 64, 2 ^ 256 - 1]),
+    (1, do
+      let pos ← Gen.choice [
+        Gen.nat (.constant 0xac 0xc3),
+        Gen.nat (.constant 0x10c 0x123),
+        Gen.nat (.constant 0xa1c 0xa23)]
+      pure (.padding pos nonzero)),
+    (1, .gap <$> genBytes (.linear 1 32)),
+    (1, do
+      let pkLen ← Gen.element [0, 1, 39, 40, 41, 44]
+      let mLen ← Gen.element [0, 1, 39, 40, 41, 44]
+      let sigLen ← Gen.element [0, 1, 2263, 2264, 2265, 2300]
+      pure (.wrongLengths pkLen mLen sigLen)),
+    (1, do
+      let pos ← Gen.nat (.constant 0 3)
+      pure (.selector pos nonzero)),
+    (1, .value <$> Gen.choice [pure 1, pure (10 ^ 18), Gen.nat (.exponential 2 (2 ^ 64 - 1))])]
+
+def applyAbiChange (selector : List UInt8) (t : Triple) : AbiChange → List UInt8 × Nat
+  | .clean => (encodeCanonical selector t, 0)
+  | .flip pos bit => ((encodeCanonical selector t).modify pos (· ^^^ (1 <<< bit.toUInt8)), 0)
+  | .setByte pos value => ((encodeCanonical selector t).modify pos (fun _ => value), 0)
+  | .trailing junk => (encodeCanonical selector t ++ junk, 0)
+  | .dropEnd count =>
+    let cd := encodeCanonical selector t
+    (cd.take (cd.length - count), 0)
+  | .offset slot value =>
+    let cd := encodeCanonical selector t
+    (cd.take (4 + 32 * slot) ++ word value ++ cd.drop (4 + 32 * (slot + 1)), 0)
+  | .length slot value =>
+    let cd := encodeCanonical selector t
+    let startAt := match slot with | 0 => 0x64 | 1 => 0xc4 | _ => 0x124
+    (cd.take startAt ++ word value ++ cd.drop (startAt + 32), 0)
+  | .padding pos value =>
+    ((encodeCanonical selector t).modify pos (fun _ => value), 0)
+  | .gap junk =>
+    let cd := encodeCanonical selector t
+    let offsets := [intAt cd 4, intAt cd 36, intAt cd 68]
+    let newHead := selector ++ word (offsets[0]! + junk.length) ++
+      word (offsets[1]! + junk.length) ++ word (offsets[2]! + junk.length)
+    (newHead ++ junk ++ cd.drop 100, 0)
+  | .wrongLengths pkLen mLen sigLen =>
+    let pk := (t.pk ++ List.replicate pkLen 0).take pkLen
+    let m := (t.m ++ List.replicate mLen 0).take mLen
+    let sig := (t.sig ++ List.replicate sigLen 0).take sigLen
+    (encodeCanonical selector ⟨pk, m, sig⟩, 0)
+  | .selector pos value =>
+    let cd := encodeCanonical selector t
+    (cd.take pos ++ [value] ++ cd.drop (pos + 1), 0)
+  | .value wei => (encodeCanonical selector t, wei)
+where
+  intAt (bytes : List UInt8) (start : Nat) : Nat := toNat ((bytes.drop start).take 32)
+
+def abiModel (oracle : Oracle) (selector : List UInt8) (bound : Nat) : Property IO :=
+  propertyM do
+    let index ← forAll (Gen.nat (.constant 0 2))
+    let change ← forAll genAbiChange
+    pure do
+      let vectorText ← oracle.ask ["formalvector", toString index]
+      match vectorText.splitOn "\t" with
+      | [label_, pk, m, sig] =>
+        match unhex? pk, unhex? m, unhex? sig with
+        | some pk, some m, some sig =>
+          let t : Triple := ⟨pk, m, sig⟩
+          let (calldata, wei) := applyAbiChange selector t change
+          annotate s!"{label_}, calldata length {calldata.length}, wei {wei}"
+          let answer ← if wei = 0 then oracle.ask ["abi", hex calldata]
+            else oracle.ask ["abi", hex calldata, toString wei]
+          match change with
+          | .clean =>
+            label "the canonical call"
+            cover 2 "the canonical call is accepted" (answer = "ok\ttrue" || answer = "ok\tfalse")
+          | .flip .. => label "one bit of the call data flipped"
+          | .setByte .. => label "one byte of the call data set"
+          | .trailing _ => label "bytes after the call data"
+          | .dropEnd _ => label "the tail cut short"
+          | .offset .. => label "an offset word changed"
+          | .length .. => label "a length word changed"
+          | .padding .. => label "a byte that must be zero set"
+          | .gap _ => label "a gap between the head and the tails"
+          | .wrongLengths .. => label "another triple, in a valid ABI encoding"
+          | .selector .. => label "a byte of the selector changed"
+          | .value _ => label "a call with value"
+          if answer = "revert" then
+            let result ← if wei = 0 then callVerifier oracle calldata
+              else callWithValue oracle calldata wei
+            result.status === "revert"
+            ensure (result.gas + callOverhead ≤ bound)
+              s!"the reverting call uses {result.gas + callOverhead} gas, and the bound is {bound}"
+          else
+            match answer.splitOn "\t" with
+            | ["ok", expected] =>
+              let result ← callVerifier oracle calldata
+              result.status === "ok"
+              result.output === word (if expected = "true" then 1 else 0)
+              ensure (result.gas + callOverhead ≤ bound)
+                s!"the call uses {result.gas + callOverhead} gas, and the bound is {bound}"
+              classify "the call is accepted" (expected = "true")
+              classify "the call is refused" (expected = "false")
+            | _ => failWith s!"the oracle answered {answer.take 200}"
+        | _, _, _ => failWith s!"the oracle answered {vectorText.take 200}"
+      | _ => failWith s!"the oracle answered {vectorText.take 200}"
+
+end EvmProperty
+
+open EvmProperty in
+def main (args : List String) : IO UInt32 := do
+  let cases := casesOf args
+  let select ← Selection.fromEnv
+  let oracle ← Oracle.start "evm"
+  let some selector := unhex? (← oracle.askIO ["selector"])
+    | throw (IO.userError "the oracle gave no selector")
+  let bound ← boundFrom oracle
+  let mode ← Mode.fromEnv
+  let long := 300
+  let quarter := max 25 (cases / 4)
+  let ok ← checkGroup "evm" [
+    ("the Foundry and Lean vectors, hash by hash",
+      (checkVectors oracle selector bound).withTests 1),
+    ("the verifier answers as the specification, hash by hash",
+      (((answersAsSpec oracle selector bound).withTests cases).withCoverFrom long).withShrinkTries 40),
+    ("a root one bit from the key's is refused at the root",
+      (((rootCompared oracle selector bound).withTests (max 5 quarter)).withCoverFrom (max 25 (long / 4))).withShrinkTries 40),
+    ("call data in the canonical and other encodings, against the decoder model",
+      ((abiModel oracle selector bound).withTests cases).withShrinkTries 40),
+    ("what the keys have signed is what the three verifiers take",
+      signed mode ⟨oracle, selector, bound⟩ cases)] select
+  pure (if ok then 0 else 1)

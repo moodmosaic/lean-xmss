@@ -1,0 +1,211 @@
+import Support
+import Hedgehog
+
+/-!
+# Keys, signatures and call data
+
+What the EVM driver verifies: a key and a message, a signature that the oracle
+made and a change to it, and the call data that carries them to the verifier.
+-/
+
+open Hedgehog Support
+
+namespace EvmProperty
+
+open leanXMSS leanXMSS.Spec
+
+/-! ### Keys and signatures, made by the oracle -/
+
+structure Key where
+  seed : UInt8
+  first : Nat
+  last : Nat
+  deriving Repr, Inhabited
+
+def Key.name (key : Key) : String :=
+  s!"{hex (List.replicate 32 key.seed)}:{key.first}:{key.last}"
+
+/-- A leaf index, at the edges of its 32-bit field most of the time. -/
+def genEdgeLeaf : Gen Nat :=
+  Gen.frequency [
+    (8, Gen.element [0, 1, 2, 3, 0x00ff00ff, 0x01000000, 0x7fffffff, 0x80000000,
+      0xffffff00, 0xfffffffe, 0xffffffff, 0x04030201, 0x04030200]),
+    (3, genNatBits 32)]
+
+def genKey : Gen Key := do
+  let seed ← Gen.integral (.constant 0 3)
+  let e ← genEdgeLeaf
+  pure ⟨seed, e, e⟩
+
+/-- A message: one of a few, so that the oracle signs it once, or any bytes. -/
+def genMessage : Gen (List UInt8) :=
+  Gen.frequency [
+    (3, (fun (i : UInt8) => (List.range MSG_LEN).map fun j => i + 7 * j.toUInt8) <$>
+      Gen.integral (.constant 0 7)),
+    (1, genBytesN MSG_LEN)]
+
+inductive Change where
+  | none
+  /-- The same key and message at the next randomizer with digit sum T. -/
+  | resign (skip : Nat)
+  /-- Signed under the key whose root differs in one bit. -/
+  | rootBit (bit : Nat)
+  | flipSig (pos bit : Nat)
+  | flipMessage (pos bit : Nat)
+  | flipKey (pos bit : Nat)
+  | swap (first second size : Nat)
+  | cut (count : Nat)
+  | extend (bytes : List UInt8)
+  deriving Repr
+
+def genSigPos : Gen Nat := do
+  Gen.frequency [
+    (1, Gen.nat (.constant 0 3)),
+    (3, (4 + ·) <$> Gen.nat (.constant 0 (N - 1))),
+    (5, (4 + N + ·) <$> Gen.nat (.constant 0 (V * N - 1))),
+    (5, (4 + N + V * N + ·) <$> Gen.nat (.constant 0 (H * N - 1)))]
+
+def genSwap : Gen Change := do
+  Gen.frequency [
+    (2, do
+      let a ← Gen.nat (.constant 0 (V - 1))
+      let b ← Gen.nat (.constant 0 (V - 1))
+      pure (.swap (4 + N + N * a) (4 + N + N * b) N)),
+    (2, do
+      let a ← Gen.nat (.constant 0 (H - 1))
+      let b ← Gen.nat (.constant 0 (H - 1))
+      pure (.swap (4 + N + V * N + N * a) (4 + N + V * N + N * b) N)),
+    (1, do
+      let a ← Gen.nat (.constant 0 (N - 1))
+      let b ← Gen.nat (.constant 0 (N - 1))
+      pure (.swap (4 + a) (4 + b) N))]
+
+def genChange : Gen Change := do
+  let bit ← Gen.nat (.constant 0 7)
+  Gen.frequency [
+    (7, pure .none),
+    (3, .resign <$> Gen.nat (.constant 0 2)),
+    (1, .rootBit <$> Gen.nat (.constant 0 (8 * N - 1))),
+    (5, do let pos ← genSigPos; pure (.flipSig pos bit)),
+    (1, do let pos ← Gen.nat (.constant 0 (MSG_LEN - 1)); pure (.flipMessage pos bit)),
+    (1, do let pos ← Gen.nat (.constant 0 (2 * N - 1)); pure (.flipKey pos bit)),
+    (2, genSwap),
+    (1, .cut <$> Gen.nat (.linear 1 20)),
+    (1, .extend <$> genBytes (.linear 1 20))]
+
+def flipBit (bytes : List UInt8) (pos bit : Nat) : List UInt8 :=
+  bytes.modify pos (· ^^^ (1 <<< bit.toUInt8))
+
+def swapParts (bytes : List UInt8) (first second size : Nat) : List UInt8 :=
+  let (low, high) := (min first second, max first second)
+  if low = high then bytes
+  else
+    bytes.take low ++ (bytes.drop high).take size ++ (bytes.drop (low + size)).take (high - low - size) ++
+      (bytes.drop low).take size ++ bytes.drop (high + size)
+
+structure Triple where
+  pk : List UInt8
+  m : List UInt8
+  sig : List UInt8
+  deriving Repr
+
+def askTriple (oracle : Oracle) (words : List String) : TestT IO (List UInt8 × List UInt8) := do
+  let answer ← oracle.ask words
+  match (answer.splitOn "\t").map unhex? with
+  | [some first, some second] => pure (first, second)
+  | _ => failWith s!"the oracle answered {answer.take 200}"
+
+/-- The triple of a change, and whether it is a signature of the key on the message. -/
+def materialize (oracle : Oracle) (key : Key) (m : List UInt8) (change : Change) :
+    TestT IO (Triple × Bool) := do
+  let seed := hex (List.replicate 32 key.seed)
+  let (pk, sig) ← askTriple oracle
+    ["sign", seed, toString key.first, toString key.last, toString key.first, hex m]
+  match change with
+  | .none => pure (⟨pk, m, sig⟩, true)
+  | .resign skip => do
+    let (pk, sig) ← askTriple oracle
+      ["resign", seed, toString key.first, toString key.last, toString key.first, hex m, toString skip]
+    pure (⟨pk, m, sig⟩, true)
+  | .rootBit bit => do
+    let (pk, sig) ← askTriple oracle
+      ["rootsign", seed, toString key.first, toString key.last, toString key.first, hex m, toString bit]
+    pure (⟨pk, m, sig⟩, false)
+  | .flipSig pos bit => pure (⟨pk, m, flipBit sig pos bit⟩, false)
+  | .flipMessage pos bit => pure (⟨pk, flipBit m pos bit, sig⟩, false)
+  | .flipKey pos bit => pure (⟨flipBit pk pos bit, m, sig⟩, false)
+  | .swap first second size =>
+    let swapped := swapParts sig first second size
+    pure (⟨pk, m, swapped⟩, swapped == sig)
+  | .cut count => pure (⟨pk, m, sig.take (sig.length - count)⟩, false)
+  | .extend bytes => pure (⟨pk, m, sig ++ bytes⟩, false)
+
+/-! ### Call data -/
+
+/-- A 32-byte word of a number. -/
+def word (n : Nat) : List UInt8 := be 32 n
+
+/-- The zero bytes needed to pad `n` bytes to a whole number of words. -/
+def padTo (n : Nat) : Nat := (32 - n % 32) % 32
+
+/-- The tail of one dynamic `bytes` argument: its length word, the bytes
+and zero padding to a word. -/
+def abiTail (bytes : List UInt8) : List UInt8 :=
+  word bytes.length ++ bytes ++ List.replicate (padTo bytes.length) 0
+
+/-- The canonical `abi.encodeCall` of `verify(bytes,bytes,bytes)`. -/
+def encodeCanonical (selector : List UInt8) (t : Triple) : List UInt8 :=
+  let pkTail := abiTail t.pk
+  let mTail := abiTail t.m
+  let sTail := abiTail t.sig
+  let o0 := 0x60
+  let o1 := o0 + pkTail.length
+  let o2 := o1 + mTail.length
+  selector ++ word o0 ++ word o1 ++ word o2 ++ pkTail ++ mTail ++ sTail
+
+
+/-- `abi.encodeCall` for another set of bytes. -/
+def encodeOf (selector : List UInt8) (pk m sig : List UInt8) : List UInt8 :=
+  encodeCanonical selector ⟨pk, m, sig⟩
+
+/-! ### A call of the verifier -/
+
+structure Result where
+  status : String
+  output : List UInt8
+  gas : Nat
+  /-- The inputs of the KECCAK256 instructions, in order. -/
+  inputs : List (List UInt8)
+
+def parseInputs (text : String) : Option (List (List UInt8)) :=
+  if text = "-" then some [] else (text.splitOn ",").mapM unhex?
+
+def callVerifier (oracle : Oracle) (calldata : List UInt8) : TestT IO Result := do
+  let answer ← oracle.ask ["call", hex calldata]
+  match answer.splitOn "\t" with
+  | [status, output, gas, inputs] =>
+    match unhex? output, gas.toNat?, parseInputs inputs with
+    | some output, some gas, some inputs => pure ⟨status, output, gas, inputs⟩
+    | _, _, _ => failWith s!"the oracle answered {answer.take 200}"
+  | _ => failWith s!"the oracle answered {answer.take 200}"
+
+def callWithValue (oracle : Oracle) (calldata : List UInt8) (wei : Nat) : TestT IO Result := do
+  let answer ← oracle.ask ["callvalue", hex calldata, toString wei]
+  match answer.splitOn "\t" with
+  | [status, output, gas, inputs] =>
+    match unhex? output, gas.toNat?, parseInputs inputs with
+    | some output, some gas, some inputs => pure ⟨status, output, gas, inputs⟩
+    | _, _, _ => failWith s!"the oracle answered {answer.take 200}"
+  | _ => failWith s!"the oracle answered {answer.take 200}"
+
+/-- The Keccak-256 inputs of a run of the specification, in order. -/
+def hashInputs (calls : Calls) : TestT IO (List (List UInt8)) :=
+  match Support.hashInputs calls with
+  | .ok inputs => pure inputs
+  | .error message => failWith message
+
+/-- What Foundry's measure adds to the gas of the verifier's frame in the
+execution specs. -/
+def callOverhead : Nat := 167
+
+end EvmProperty
