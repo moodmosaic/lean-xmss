@@ -1,0 +1,200 @@
+"""The EVM verifier, run by the Python execution specs (EELS)."""
+
+#     selector                       The selector of `verify`.
+#     call <calldata>                `<status> <output> <gas> <hash inputs>`.
+#     callvalue <calldata> <wei>     The same for a call that carries value.
+#     bound                          The warm-call bound of evm/test/LeanXmss.t.sol.
+#     sign <seed> <first> <last> <e> <m>   `<pk> <sig>` from the reference signer.
+#     vectorcount                    How many accepted vectors the Foundry test has.
+#     vector <i>                     `<label> <pk> <m> <sig>` of an accepted foundry vector.
+
+import dataclasses
+import importlib
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import common  # noqa: E402
+import spec  # noqa: E402
+from common import keccak256, tohex, unhex  # noqa: E402
+from ethereum_types.bytes import Bytes20, Bytes32  # noqa: E402
+from ethereum_types.numeric import U64, U256, Uint  # noqa: E402
+
+FORK = "ethereum.forks.prague"
+vm = importlib.import_module(FORK + ".vm")
+interpreter = importlib.import_module(FORK + ".vm.interpreter")
+state_module = importlib.import_module(FORK + ".state")
+fork_types = importlib.import_module(FORK + ".fork_types")
+exceptions = importlib.import_module(FORK + ".vm.exceptions")
+keccak_instruction = importlib.import_module(FORK + ".vm.instructions.keccak")
+
+CODE = bytes.fromhex(open(os.path.join(common.ROOT, "evm", "bytecode", "leanxmss.hex")).read().strip())
+SELECTOR = keccak256(b"verify(bytes,bytes,bytes)")[:4]
+CALLER = bytes.fromhex("ca" * 20)
+TARGET = bytes.fromhex("c0de" * 10)
+GAS = 30_000_000
+
+
+def build(cls, values):
+    return cls(**{field.name: values[field.name] for field in dataclasses.fields(cls)})
+
+
+def call(data, value=0):
+    state = state_module.State()
+    if value:
+        state_module.set_account(state, Bytes20(CALLER),
+                                 fork_types.Account(Uint(0), U256(value), b""))
+    state_module.set_account(state, Bytes20(TARGET), fork_types.Account(Uint(1), U256(0), CODE))
+    block_env = build(vm.BlockEnvironment, {
+        "chain_id": U64(1), "state": state, "block_gas_limit": Uint(GAS),
+        "block_hashes": [], "coinbase": Bytes20(bytes(20)), "number": Uint(1000),
+        "time": U256(1_700_000_000), "base_fee_per_gas": Uint(7),
+        "prev_randao": Bytes32(b"\x11" * 32), "excess_blob_gas": U64(0),
+        "parent_beacon_block_root": Bytes32(b"\x22" * 32)})
+    tx_env = build(vm.TransactionEnvironment, {
+        "origin": Bytes20(CALLER), "gas_price": Uint(10), "gas": Uint(GAS),
+        "access_list_addresses": set(), "access_list_storage_keys": set(),
+        "transient_storage": state_module.TransientStorage(), "blob_versioned_hashes": (),
+        "authorizations": (), "index_in_block": Uint(0), "tx_hash": None})
+    message = build(vm.Message, {
+        "block_env": block_env, "tx_env": tx_env, "caller": Bytes20(CALLER),
+        "target": Bytes20(TARGET), "current_target": Bytes20(TARGET), "gas": Uint(GAS),
+        "value": U256(value), "data": data, "code_address": Bytes20(TARGET), "code": CODE,
+        "depth": Uint(0), "should_transfer_value": value > 0, "is_static": value == 0,
+        "accessed_addresses": {Bytes20(CALLER), Bytes20(TARGET)},
+        "accessed_storage_keys": set(), "disable_precompiles": False, "parent_evm": None})
+    inputs = []
+    real = keccak_instruction.keccak256
+
+    def logging(preimage):
+        inputs.append(bytes(preimage))
+        return real(preimage)
+
+    keccak_instruction.keccak256 = logging
+    try:
+        evm = interpreter.process_message(message)
+    finally:
+        keccak_instruction.keccak256 = real
+    if evm.error is None:
+        status = "ok"
+    elif isinstance(evm.error, exceptions.Revert):
+        status = "revert"
+    else:
+        status = "halt"
+    return status, bytes(evm.output), GAS - int(evm.gas_left), inputs
+
+
+def join(inputs):
+    return ",".join(data.hex() for data in inputs) or "-"
+
+
+def model_abi(cd, value=0):
+    if value:
+        return "revert"
+    if len(cd) < 0x64 or cd[:4] != SELECTOR:
+        return "revert"
+    if len(cd) == 2596:
+        offsets = [int.from_bytes(cd[4 + 32 * i:4 + 32 * (i + 1)], "big") for i in range(3)]
+        lens = [int.from_bytes(cd[0x64:0x84], "big"), int.from_bytes(cd[0xc4:0xe4], "big"),
+                int.from_bytes(cd[0x124:0x144], "big")]
+        pads_zero = not any(cd[0xac:0xc4]) and not any(cd[0x10c:0x124]) and not any(cd[0xa1c:0xa24])
+        if offsets == [0x60, 0xc0, 0x120] and lens == [40, 40, 2264] and pads_zero:
+            ok = common.ref_verify(cd[0x84:0xac], cd[0xe4:0x10c], cd[0x144:0xa1c])[0]
+            return f"ok\t{str(ok).lower()}"
+    lens = []
+    for slot in (0x04, 0x24, 0x44):
+        off = int.from_bytes(cd[slot:slot + 32], "big")
+        if off > len(cd) - 0x24:
+            return "revert"
+        lp = off + 4
+        ln = int.from_bytes(cd[lp:lp + 32], "big")
+        if ln > len(cd) - (lp + 32):
+            return "revert"
+        lens.append(ln)
+    if lens == [40, 40, 2264]:
+        return "revert"
+    return "ok\tfalse"
+
+
+def foundry_vectors():
+    text = open(os.path.join(common.ROOT, "evm", "test", "LeanXmss.t.sol")).read()
+    out = []
+    for match in re.finditer(
+            r'check\("([^"]+)",\s*hex"([0-9a-f]+)",\s*hex"([0-9a-f]+)",\s*hex"([0-9a-f]+)"\)',
+            text, re.S):
+        label, pk, m, sig = match.groups()
+        out.append((label, bytes.fromhex(pk), bytes.fromhex(m), bytes.fromhex(sig)))
+    return out
+
+
+SIGNS = {}
+
+
+def cached_sign(seed, first, last, e, m, skip=0, root_bit=None):
+    tag = (seed, first, last, e, m, skip, root_bit)
+    if tag in SIGNS:
+        return SIGNS[tag]
+    if len(SIGNS) >= 256:
+        SIGNS.clear()
+    pk, sk = spec.key_of(seed, first, last)
+    if root_bit is None:
+        sig = spec.fast_sign(sk, e, m, skip)
+    else:
+        S, P, prf, root, f, l, levels, surrogate = sk
+        other = bytearray(root)
+        other[root_bit // 8] ^= 1 << (root_bit % 8)
+        other = bytes(other)
+        pk = P + other
+        sig = spec.fast_sign((S, P, prf, other, f, l, levels, surrogate), e, m)
+    out = None if sig is None else (pk, sig)
+    SIGNS[tag] = out
+    return out
+
+
+def answer(words):
+    match words:
+        case ["selector"]:
+            return tohex(SELECTOR)
+        case ["bound"]:
+            return "20200"
+        case ["call", data]:
+            status, output, gas, inputs = call(unhex(data))
+            return "\t".join([status, tohex(output), str(gas), join(inputs)])
+        case ["callvalue", data, wei]:
+            status, output, gas, inputs = call(unhex(data), int(wei))
+            return "\t".join([status, tohex(output), str(gas), join(inputs)])
+        case ["sign", seed, first, last, e, m]:
+            out = cached_sign(unhex(seed), int(first), int(last), int(e), unhex(m))
+            return "none" if out is None else tohex(out[0]) + "\t" + tohex(out[1])
+        case ["resign", seed, first, last, e, m, skip]:
+            out = cached_sign(unhex(seed), int(first), int(last), int(e), unhex(m), int(skip))
+            return "none" if out is None else tohex(out[0]) + "\t" + tohex(out[1])
+        case ["rootsign", seed, first, last, e, m, bit]:
+            out = cached_sign(unhex(seed), int(first), int(last), int(e), unhex(m),
+                              0, int(bit))
+            return "none" if out is None else tohex(out[0]) + "\t" + tohex(out[1])
+        case ["verify", pk, m, sig]:
+            pk, m, sig = unhex(pk), unhex(m), unhex(sig)
+            a = spec.xmss.verify(pk, m, sig)
+            b = common.ref_verify(pk, m, sig)[0]
+            return f"{str(a).lower()}\t{str(b).lower()}"
+        case ["abi", data]:
+            return model_abi(unhex(data))
+        case ["abi", data, wei]:
+            return model_abi(unhex(data), int(wei))
+        case ["vectorcount"]:
+            return str(len(foundry_vectors()))
+        case ["vector", i]:
+            label, pk, m, sig = foundry_vectors()[int(i)]
+            return "\t".join([label, tohex(pk), tohex(m), tohex(sig)])
+        case ["formalvectorcount"]:
+            return str(len(spec.vectors()))
+        case ["formalvector", i]:
+            kind, label, pk, m, sig = spec.vectors()[int(i)]
+            return "\t".join([label, tohex(pk), tohex(m), tohex(sig)])
+    return "error unknown command"
+
+
+if __name__ == "__main__":
+    common.serve(answer)
