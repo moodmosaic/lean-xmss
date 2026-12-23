@@ -40,6 +40,30 @@ choice (#78), and the driver holds each revert to that false.
 - Every revert returns no data, runs no KECCAK256 and uses the gas of the call
   with no call data, 188: the verifier checks its call data in one chain with
   one exit.
+- A call with any gas: the gas that it uses with gas to spare, up to 200
+  less or more, a share of it, and 0, 1, 187, 188 and 189.  With the gas it
+  uses, or more, the answer, the gas and every KECCAK256 input are those of
+  the call with gas to spare.  With less it is out of gas: it returns
+  nothing, uses up what it was given, and the hashes it made are the first
+  of the call's.  One gas short, a call that reaches the root has made its
+  114 hashes and fails at the return.  At no gas does the verifier answer
+  otherwise.
+- A call through CALL, STATICCALL, DELEGATECALL and CALLCODE, made by a
+  forwarder (`forwarder` of `oracle/evm.py`) that asks an amount of gas for
+  it.  The verifier's frame is that of the direct call, for the answer, the
+  gas and every KECCAK256 input, and with less gas than that it is out of
+  gas.  The forwarder reads the flag and the return data of that frame.  A
+  value makes the frame revert as every revert does: one sent by CALL or
+  CALLCODE, or under DELEGATECALL the value of the forwarder's own call.
+- A frame entered in any of these ways, with any of these amounts of gas,
+  changes nothing.  The verifier and the forwarder hold one slot each in
+  storage and in transient storage, and hold the same after; no log is made,
+  no storage key is read, and the verifier's balance stays zero.  Every
+  instruction that the frame ran is one that reads its operands, the memory,
+  the code, and the data and the value of the call: none reads the state,
+  the block, the caller or the gas left.  The verifier runs 36 instructions
+  by name.  `evm/src/ILeanXmss.sol` declares `verify` as `pure`; this holds
+  the bytecode to it.
 - The stateful scenario of `Property/Evm/Game.lean`: a key over leaves
   `0..=15` signs fresh leaves, signs the same message again at later
   randomizers, and has bits flipped; after each command the specification,
@@ -84,10 +108,16 @@ call that reaches the root to this model, accepted or refused there.  The
 most a codeword costs is at `n0 = 0, n1 = 40, n2 = 0, n3 = 40`: 19,847, and
 20,014 with what the Foundry measure adds, under the 20,200 bound.
 
+The model is also the least gas of such a call, as 188 is of a call that
+reverts: the frame given that much answers, and given one less it is out of
+gas.  A caller that leaves the verifier less sees the call fail with no
+return data, in any call kind, and not an answer of `false`.
+
 ## Not covered
 
 - The constructor, CREATE2 and the Solidity wrapper, which `forge test`
   checks.
-- Glamsterdam gas changes (see `README.md` on EIP-8038).
+- Glamsterdam gas changes (see `README.md` on EIP-8038), and the rules of a
+  fork other than Prague.
 - Another bytecode in the verifier's place; unlike the leanSPHINCS driver,
   there is no `LEANXMSS_VERIFIER_RUNTIME` override yet.

@@ -262,6 +262,82 @@ The block of a leaf from `2^31` on is the one `2^31` below it, in `path`:
 to b = 32` fails at `b = 32`: `the signature at 4294963200: the
 specification gives fffff000d322...`.
 
+## Seeded faults for the gas and the kind of a call
+
+The three properties of `evm-property` that give the verifier any gas and
+enter it through each call kind were run against two faults, each an
+assembly of `evm/asm/main.eas` with a few instructions added, put in place
+of `evm/bytecode/leanxmss.hex` and removed after the run:
+
+```sh
+HEDGEHOG_ONLY='any gas,each call kind,changes nothing' LEANXMSS_SEED=41 \
+  lake exe evm-property 100
+```
+
+A switch in storage: a call reverts when slot 1 is not zero.
+
+```
+    callvalue                               ; [bad]
+    push 1
+    sload
+    or
+```
+
+The verifier's own slot 1 is zero, so a direct call, a CALL and a STATICCALL
+answer as before.  Under DELEGATECALL and CALLCODE the slot is the caller's:
+
+```
+✗ through each call kind the verifier's frame is the direct one failed
+  after 1 test and 8 shrinks.
+
+  forAll ("delegatecall", 0)
+  forAll EvmProperty.GasLimit.ample
+  with 15000000 gas the verifier gives revert -, and with gas to spare
+  ok 0000...0001
+
+✗ a frame of the verifier changes nothing and reads its call alone failed
+  after 1 test and 8 shrinks.
+
+  forAll ("direct", 0)
+  the call changed: slots
+```
+
+`with any gas the verifier answers as with gas to spare, or runs out`
+passes: the gas is not what this fault reads.
+
+A guard on the gas left: with less than 15,000 the verifier answers true.
+
+```
+    gas
+    push 15000
+    gt
+    jumpi @short
+    callvalue                               ; [bad]
+    ...
+short:
+    push 1
+    %return_bool
+```
+
+```
+✗ with any gas the verifier answers as with gas to spare, or runs out
+  failed after 2 tests and 12 shrinks.
+
+  forAll EvmProperty.GasLimit.share 2
+  39 gas, and the call uses 19767
+  with 39 gas of the 19767 that the call uses, the verifier gives
+  ok 0000...0001
+```
+
+The property of the call kinds fails the same way through CALL, and the
+third with `the verifier ran GAS`.
+
+Under either fault the properties that were there before fail too, for
+what the added instructions cost and not for what they do: the cold SLOAD
+takes a call over the 20,200 bound, and the guard adds 21 gas to the model
+of the digits.  With gas to spare and no caller in between, the answer and
+the hashes of both are those of the verifier.
+
 ## Seeded faults in the hashes and the bytecode
 
 Earlier rounds of this workspace seeded one-line faults in the Lean and

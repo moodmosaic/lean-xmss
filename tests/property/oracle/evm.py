@@ -3,6 +3,12 @@
 #     selector                       The selector of `verify`.
 #     call <calldata>                `<status> <output> <gas> <hash inputs>`.
 #     callvalue <calldata> <wei>     The same for a call that carries value.
+#     frame <kind> <calldata> <gas> <wei>
+#                                    The verifier's frame with <gas>, entered
+#                                    directly or through one call kind:
+#                                    `<status> <output> <gas> <hash inputs>
+#                                    <error> <flag> <returned> <touched>
+#                                    <opcodes>`.
 #     bound                          The warm-call bound of evm/test/LeanXmss.t.sol.
 #     sign <seed> <first> <last> <e> <m>   `<pk> <sig>`, the oracle's search.
 #     signref <seed> <first> <last> <e> <m>  `<pk> <sig>` from xmss.sign.
@@ -15,6 +21,7 @@
 #     vector <i>                     `<label> <pk> <m> <sig>` of an accepted foundry vector.
 
 import dataclasses
+import ethereum.trace
 import importlib
 import os
 import re
@@ -40,19 +47,20 @@ CODE = bytes.fromhex(open(os.path.join(common.ROOT, "evm", "bytecode", "leanxmss
 SELECTOR = keccak256(b"verify(bytes,bytes,bytes)")[:4]
 CALLER = bytes.fromhex("ca" * 20)
 TARGET = bytes.fromhex("c0de" * 10)
+PROXY = bytes.fromhex("0c" * 20)
 GAS = 30_000_000
+KINDS = {"call": 0xf1, "callcode": 0xf2, "delegatecall": 0xf4,
+         "staticcall": 0xfa}
+# What the verifier and the forwarder hold before a call of `frame`: one slot
+# each, in storage and in transient storage.
+SLOTS = [(TARGET, 2, 0x5678), (PROXY, 1, 0x1234)]
 
 
 def build(cls, values):
     return cls(**{field.name: values[field.name] for field in dataclasses.fields(cls)})
 
 
-def call(data, value=0):
-    state = state_module.State()
-    if value:
-        state_module.set_account(state, Bytes20(CALLER),
-                                 fork_types.Account(Uint(0), U256(value), b""))
-    state_module.set_account(state, Bytes20(TARGET), fork_types.Account(Uint(1), U256(0), CODE))
+def environment(state, transient):
     block_env = build(vm.BlockEnvironment, {
         "chain_id": U64(1), "state": state, "block_gas_limit": Uint(GAS),
         "block_hashes": [], "coinbase": Bytes20(bytes(20)), "number": Uint(1000),
@@ -62,8 +70,27 @@ def call(data, value=0):
     tx_env = build(vm.TransactionEnvironment, {
         "origin": Bytes20(CALLER), "gas_price": Uint(10), "gas": Uint(GAS),
         "access_list_addresses": set(), "access_list_storage_keys": set(),
-        "transient_storage": state_module.TransientStorage(), "blob_versioned_hashes": (),
+        "transient_storage": transient, "blob_versioned_hashes": (),
         "authorizations": (), "index_in_block": Uint(0), "tx_hash": None})
+    return block_env, tx_env
+
+
+def status_of(evm):
+    if evm.error is None:
+        return "ok"
+    if isinstance(evm.error, exceptions.Revert):
+        return "revert"
+    return "halt"
+
+
+def call(data, value=0):
+    state = state_module.State()
+    if value:
+        state_module.set_account(state, Bytes20(CALLER),
+                                 fork_types.Account(Uint(0), U256(value), b""))
+    state_module.set_account(state, Bytes20(TARGET),
+                             fork_types.Account(Uint(1), U256(0), CODE))
+    block_env, tx_env = environment(state, state_module.TransientStorage())
     message = build(vm.Message, {
         "block_env": block_env, "tx_env": tx_env, "caller": Bytes20(CALLER),
         "target": Bytes20(TARGET), "current_target": Bytes20(TARGET), "gas": Uint(GAS),
@@ -83,13 +110,123 @@ def call(data, value=0):
         evm = interpreter.process_message(message)
     finally:
         keccak_instruction.keccak256 = real
-    if evm.error is None:
-        status = "ok"
-    elif isinstance(evm.error, exceptions.Revert):
-        status = "revert"
-    else:
-        status = "halt"
-    return status, bytes(evm.output), GAS - int(evm.gas_left), inputs
+    return status_of(evm), bytes(evm.output), GAS - int(evm.gas_left), inputs
+
+
+def forwarder(kind, gas, value):
+    """Code that passes its call data to the verifier by one call kind, asking
+    `gas` for it, and returns the flag of the call and then what the call
+    returned."""
+    # CALLDATACOPY(0, 0, size), then the arguments of the call from the last.
+    code = bytes.fromhex("365f5f37" "5f5f365f")
+    if kind in ("call", "callcode"):
+        code += b"\x7f" + value.to_bytes(32, "big")
+    code += b"\x73" + TARGET + b"\x7f" + gas.to_bytes(32, "big")
+    code += bytes([KINDS[kind]])
+    # MSTORE(0, flag), RETURNDATACOPY(32, 0, size), RETURN(0, 32 + size).
+    return code + bytes.fromhex("5f52" "3d5f60203e" "3d6020015ff3")
+
+
+def snapshot(state, transient):
+    """Every storage slot and transient slot there is, and what the verifier
+    owns."""
+    def slots(tries):
+        return {bytes(address): dict(trie._data)
+                for address, trie in tries.items()}
+    balance = int(state_module.get_account(state, Bytes20(TARGET)).balance)
+    return slots(state._storage_tries), slots(transient._tries), balance
+
+
+def frame(kind, data, gas, value):
+    """The verifier's frame with `gas`: the message itself when `kind` is
+    `direct`, else the call of that kind that a forwarder makes.  A value
+    goes with the message, and from the forwarder to the verifier by CALL
+    and CALLCODE; DELEGATECALL shows the verifier the value of the message.
+    """
+    state = state_module.State()
+    rich = U256(10**30)
+    state_module.set_account(state, Bytes20(CALLER),
+                             fork_types.Account(Uint(0), rich, b""))
+    state_module.set_account(state, Bytes20(TARGET),
+                             fork_types.Account(Uint(1), U256(0), CODE))
+    entry, code, entry_gas, entry_value = TARGET, CODE, gas, value
+    forward = b""
+    if kind != "direct":
+        entry, code, entry_gas = PROXY, forwarder(kind, gas, value), GAS
+        entry_value = value if kind == "delegatecall" else 0
+        forward = code
+    state_module.set_account(state, Bytes20(PROXY),
+                             fork_types.Account(Uint(1), rich, forward))
+    transient = state_module.TransientStorage()
+    for address, key, word in SLOTS:
+        key = Bytes32(key.to_bytes(32, "big"))
+        state_module.set_storage(state, Bytes20(address), key, U256(word))
+        state_module.set_transient_storage(
+            transient, Bytes20(address), key, U256(word + 1))
+    before = snapshot(state, transient)
+    block_env, tx_env = environment(state, transient)
+    message = build(vm.Message, {
+        "block_env": block_env, "tx_env": tx_env, "caller": Bytes20(CALLER),
+        "target": Bytes20(entry), "current_target": Bytes20(entry),
+        "gas": Uint(entry_gas), "value": U256(entry_value), "data": data,
+        "code_address": Bytes20(entry), "code": code, "depth": Uint(0),
+        "should_transfer_value": entry_value > 0, "is_static": False,
+        "accessed_addresses": {
+            Bytes20(CALLER), Bytes20(TARGET), Bytes20(PROXY)},
+        "accessed_storage_keys": set(), "disable_precompiles": False,
+        "parent_evm": None})
+    inputs, frames, opcodes = [], [], set()
+    real_keccak = keccak_instruction.keccak256
+    real_process = interpreter.process_message
+
+    def logging(preimage):
+        inputs.append(bytes(preimage))
+        return real_keccak(preimage)
+
+    def recording(message):
+        evm = real_process(message)
+        frames.append((message, evm))
+        return evm
+
+    def tracing(evm, event, *args, **kwargs):
+        if isinstance(event, ethereum.trace.OpStart) and evm.code == CODE:
+            opcodes.add(event.op.name)
+
+    keccak_instruction.keccak256 = logging
+    interpreter.process_message = recording
+    old_trace = ethereum.trace.set_evm_trace(tracing)
+    try:
+        outer = interpreter.process_message(message)
+    finally:
+        keccak_instruction.keccak256 = real_keccak
+        interpreter.process_message = real_process
+        ethereum.trace.set_evm_trace(old_trace)
+    inner = [(m, evm) for m, evm in frames if m.code == CODE]
+    if len(inner) != 1:
+        return f"error the verifier ran in {len(inner)} frames"
+    message, evm = inner[0]
+    touched = []
+    after = snapshot(state, transient)
+    for name, was, now in zip(("storage", "transient", "balance"),
+                              before, after):
+        if was != now:
+            touched.append(name)
+    if outer.logs or evm.logs:
+        touched.append("logs")
+    if outer.accessed_storage_keys or evm.accessed_storage_keys:
+        touched.append("slots")
+    error = "-" if status_of(evm) != "halt" else type(evm.error).__name__
+    flag, returned = "-", "-"
+    if kind != "direct":
+        if outer.error is not None or len(outer.output) < 32:
+            return "error the forwarder failed"
+        flag = str(int.from_bytes(outer.output[:32], "big"))
+        returned = tohex(bytes(outer.output[32:]))
+    return "\t".join([
+        status_of(evm), tohex(bytes(evm.output)),
+        str(int(message.gas) - int(evm.gas_left)), join(inputs), error,
+        flag, returned, ",".join(touched) or "-",
+        ",".join(sorted(opcodes)) or "-"])
 
 
 def join(inputs):
@@ -204,6 +341,12 @@ def answer(words):
         case ["callvalue", data, wei]:
             status, output, gas, inputs = call(unhex(data), int(wei))
             return "\t".join([status, tohex(output), str(gas), join(inputs)])
+        case ["frame", kind, data, gas, wei]:
+            if kind != "direct" and kind not in KINDS:
+                return "error unknown call kind"
+            if kind == "staticcall" and int(wei):
+                return "error a static call carries no value"
+            return frame(kind, unhex(data), int(gas), int(wei))
         case ["sign", seed, first, last, e, m]:
             out = cached_sign(unhex(seed), int(first), int(last), int(e), unhex(m))
             return "none" if out is None else tohex(out[0]) + "\t" + tohex(out[1])
