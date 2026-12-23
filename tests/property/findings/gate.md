@@ -20,17 +20,20 @@ Sixteen changes that `scripts/check.py` claims to catch are caught:
   in `formal/Challenge.lean`;
 - `skipKernelTC` in `formal/lakefile.toml` and in a Lean file.
 
-Four changes are not caught, and are kept as properties in the findings group:
+Six changes are not caught, and are kept as properties in the findings group:
 
 1. `TAG = b"leanXMSS"` changed to `TAG = b"leanXmsS"`;
 2. `KEYS = 9` changed to `KEYS = 10`;
 3. `SURROGATE = 8` changed to `SURROGATE = 7`;
-4. the runtime figure of `README.md`, `780 B`, changed to `781 B`.
+4. `WOTS_PRF = 5` changed to `WOTS_PRF = 6`;
+5. `prf + P` changed to `P + prf` in the input of `R0` in `sign`;
+6. the runtime figure of `README.md`, `780 B`, changed to `781 B`.
 
-The first three silently change the key derivation or the pruned-key path of
-the Python reference signer while leaving its verifier, the KAT vector, the
-Foundry tests and `scripts/check.py` green.  The fourth leaves the runtime
-length in the README stale against the bytecode.
+The first five silently change the key derivation, the pruned-key path, the
+one-time secrets or the randomizer of the Python reference signer while
+leaving its verifier, the KAT vector, the Foundry tests and
+`scripts/check.py` green.  The sixth leaves the runtime length in the README
+stale against the bytecode.
 
 The driver uses `-B` when it runs `check.py` in its scratch copy, so a stale
 `__pycache__` of a mutated `xmss.py` does not survive the restore.

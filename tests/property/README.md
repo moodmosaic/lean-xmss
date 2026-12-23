@@ -81,7 +81,7 @@ they are asked.
 | 2 | `wots_pk_from_sig` on more than `V` values raises `IndexError`; the specification hashes the extra chunks with digit 0 | [spec.md](findings/spec.md) |
 | 3 | `chunks(x, 0)` returns one chunk in Lean and raises in Python | [spec.md](findings/spec.md) |
 | 4 | `adrs` fields past their width truncate in Lean and raise in Python | [spec.md](findings/spec.md) |
-| 5 | `scripts/check.py` does not pin `xmss.py`'s `TAG`, `KEYS` or `SURROGATE`; changing them leaves its checks green | [gate.md](findings/gate.md) |
+| 5 | `scripts/check.py` does not pin `xmss.py`'s `TAG`, `KEYS`, `SURROGATE`, `WOTS_PRF` or the input of `R0`; changing them leaves its checks green | [gate.md](findings/gate.md) |
 | 6 | `scripts/check.py` does not check the README runtime figure | [gate.md](findings/gate.md) |
 | 7 | `evm/README.md` gives the creation bytecode as 923 bytes; the file is 798 | [gate.md](findings/gate.md) |
 
