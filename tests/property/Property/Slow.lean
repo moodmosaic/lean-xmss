@@ -33,7 +33,7 @@ def lowKeySigns (oracle : Oracle) : Property IO := propertyM do
   pure do
     let seed := (List.range 32).map fun i => (i + 0x80).toUInt8
     let m := (List.range 40).map fun i => (i + 0x21).toUInt8
-    let answer ← oracle.ask ["lowkey", hex seed]
+    let answer ← oracle.ask ["speckey", hex seed, toString CACHED]
     match answer.splitOn "\t" with
     | [P, prf, root, upperText] =>
       match unhex? P, unhex? prf, unhex? root, parseLevels upperText with
