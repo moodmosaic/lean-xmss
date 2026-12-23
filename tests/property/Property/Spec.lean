@@ -499,10 +499,12 @@ def wotsFromSigSum (oracle : Oracle) : Property IO := propertyM do
 
 /-! ### The signer's boundaries -/
 
-def dummyKey : SecretKey :=
-  ⟨List.replicate 32 0, List.replicate N 0, List.replicate 32 0, List.replicate N 0, []⟩
+/-- A key pruned to the leaf indices below `2^b` that holds no tree. -/
+def dummyKey (b : Nat) : SecretKey :=
+  ⟨List.replicate 32 0, List.replicate N 0, List.replicate 32 0,
+    List.replicate N 0, b, []⟩
 
-/-- `sign` refuses a message of another length or a leaf index past the tree,
+/-- `sign` refuses a message of another length or a leaf index from `2^b` on,
 as `none`, before any hash is called. -/
 def signRefusesBeforeHashing : Property IO := propertyM do
   let mLen ← forAll (Gen.frequency [
@@ -510,16 +512,25 @@ def signRefusesBeforeHashing : Property IO := propertyM do
     (2, (· + MSG_LEN) <$> Gen.nat (.constant 1 40)),
     (1, pure MSG_LEN)])
   let m ← forAllWith hex (genBytesN mLen)
-  let eChoice ← forAll (Gen.nat (.constant 0 2))
+  let b ← forAll (Gen.frequency [
+    (1, Gen.element [0, 1, CACHED, H]),
+    (1, Gen.nat (.constant 0 H))])
+  let eChoice ← forAll (Gen.nat (.constant 0 4))
   pure do
-    let e := match eChoice with | 0 => 0 | 1 => 2 ^ H | _ => 2 ^ H + 1
+    let e := match eChoice with
+      | 0 => 0
+      | 1 => 2 ^ b - 1
+      | 2 => 2 ^ b
+      | 3 => 2 ^ b + 1
+      | _ => 2 ^ H
     classify "the message length is wrong" (m.length ≠ MSG_LEN)
-    classify "the leaf index is out of range" (e ≥ 2 ^ H)
-    classify "both are in range" (m.length = MSG_LEN && e < 2 ^ H)
-    if m.length ≠ MSG_LEN ∨ e ≥ 2 ^ H then
-      let out := run (sign dummyKey e m)
+    classify "the leaf index is the first the key does not sign" (e = 2 ^ b)
+    classify "the leaf index is out of range" (e ≥ 2 ^ b)
+    classify "both are in range" (m.length = MSG_LEN && e < 2 ^ b)
+    if m.length ≠ MSG_LEN ∨ e ≥ 2 ^ b then
+      let out := run (sign (dummyKey b) e m)
       out === none
-      let (_, calls) := runCounted (sign dummyKey e m)
+      let (_, calls) := runCounted (sign (dummyKey b) e m)
       calls.count === 0
 
 /-- The Python signer refuses a bad length by raising; the specification
@@ -531,7 +542,7 @@ def signNaiveAgreesOnBadLength (oracle : Oracle) : Property IO := propertyM do
   let m ← forAllWith hex (genBytesN mLen)
   pure do
     let seed := List.replicate 32 0
-    let out := run (sign dummyKey 0 m)
+    let out := run (sign (dummyKey 0) 0 m)
     out === none
     let answer ← oracle.ask ["signnaive", hex seed, "0", hex m]
     answer === "none"
