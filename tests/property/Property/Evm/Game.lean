@@ -11,9 +11,9 @@ they are a signature made.
 
 The commands sign a fresh leaf of a key, sign the same message again at
 another randomizer, sign another message at a leaf already used, present a
-signature to another key, and flip a bit; after each, the specification, the
-Python reference and the EVM verifier are all asked and must answer as the
-model.
+signature to another key, change a length, and flip a bit; after each, the
+specification, the Python reference and the EVM verifier are all asked and
+must answer as the model.
 
 The commands are types with a `Command` instance each, and `scenarioFrom` runs
 them once, in order, or in random sequences when the environment has
@@ -80,6 +80,11 @@ def World.add (world : World) (base : Base) : World :=
     made := world.made.push base
     reused := if again && !world.reused.contains name
       then name :: world.reused else world.reused }
+
+/-- A command on signature `i`: the first two are those of the setup, and
+the others were made by commands before this one. -/
+def onMade (i : Nat) : TestT IO Unit :=
+  cover 10 "a command acts on a signature that a command made" (i ≥ 2)
 
 /-- The signature of a key at a leaf, from the reference signer. -/
 def signAt (ctx : Context) (key : Key) (leaf : Nat) (m : List UInt8) :
@@ -158,8 +163,7 @@ instance : Command ResignCmd World Context IO where
   check _ c world := c.i < world.count
   apply ctx c world := do
     let base := world.made[c.i]!
-    cover 10 "a signature made by a command is signed again or changed"
-      (c.i ≥ 2)
+    onMade c.i
     let seed := hex (List.replicate 32 base.key.seed)
     let (pk, sig) ← askTriple ctx.oracle
       ["signafter", seed, toString base.key.first, toString base.key.last,
@@ -197,6 +201,7 @@ instance : Command ReuseCmd World Context IO where
   check _ c world := c.i < world.count
   apply ctx c world := do
     let base := world.made[c.i]!
+    onMade c.i
     -- A message other than the one signed there.
     let m := if c.m == base.m then flipBit c.m 0 0 else c.m
     let again ← signAt ctx base.key base.leaf m
@@ -257,6 +262,7 @@ instance : Command PresentCmd World Context IO where
   check _ c world := c.i < world.count
   apply ctx c world := do
     let base := world.made[c.i]!
+    onMade c.i
     let ranges := siblingRanges.filter
       (· != (base.key.first, base.key.last))
     let (first, last) := ranges.getD (c.kind % ranges.length) (0, 7)
@@ -292,6 +298,62 @@ instance : Command PresentCmd World Context IO where
         (other.sig.take cut ++ base.sig.drop cut)) === false
     pure world
 
+/-- How a key, a message or a signature gets another length. -/
+inductive Resize where
+  | append (bytes : List UInt8)
+  | dropLast (count : Nat)
+  | dropFirst (count : Nat)
+  deriving Repr
+
+def Resize.of : Resize → List UInt8 → List UInt8
+  | .append bytes, x => x ++ bytes
+  | .dropLast count, x => x.take (x.length - count)
+  | .dropFirst count, x => x.drop count
+
+/-- Zero bytes at the end most often: up to 24 after a key or a message and
+up to 8 after a signature fall where the canonical call has its padding, so
+the call data differs from that of the signature made in a length word
+alone. -/
+def genResize : Gen Resize :=
+  Gen.frequency [
+    (3, (fun n => .append (List.replicate n 0)) <$> Gen.nat (.constant 1 8)),
+    (1, .append <$> genBytes (.linear 1 40)),
+    (2, .dropLast <$> Gen.nat (.constant 1 8)),
+    (1, .dropFirst <$> Gen.nat (.constant 1 4))]
+
+/-- The key, the message or the signature of a signature made, at another
+length.  The model has signed no such bytes.  The specification and the
+Python reference answer false, and the EVM verifier reverts with no data. -/
+structure LengthCmd where
+  i : Nat
+  part : Nat
+  resize : Resize
+
+instance : Command LengthCmd World Context IO where
+  label c :=
+    let part := match c.part with
+      | 0 => "key"
+      | 1 => "message"
+      | _ => "signature"
+    s!"the {part} of signature {c.i} with {repr c.resize}"
+  build _ := LengthCmd.mk 0 <$> Gen.nat (.constant 0 2) <*> genResize
+  buildIn _ world :=
+    LengthCmd.mk <$> Gen.nat (.constant 0 (max 0 (world.count - 1))) <*>
+      Gen.nat (.constant 0 2) <*> genResize
+  check _ c world := c.i < world.count
+  apply ctx c world := do
+    let base := world.made[c.i]!
+    onMade c.i
+    let t : Triple := match c.part with
+      | 0 => ⟨c.resize.of base.pk, base.m, base.sig⟩
+      | 1 => ⟨base.pk, c.resize.of base.m, base.sig⟩
+      | _ => ⟨base.pk, base.m, c.resize.of base.sig⟩
+    ensure (!t.exact) "the lengths are still those of the scheme"
+    cover 10 "another length in 2,596 bytes of call data"
+      ((encodeCanonical ctx.selector t).length = 2596)
+    (← judge ctx world t.pk t.m t.sig) === false
+    pure world
+
 /-- A bit of a signature made is flipped. -/
 structure TamperCmd where
   i : Nat
@@ -308,15 +370,29 @@ instance : Command TamperCmd World Context IO where
   check _ c world := c.i < world.count
   apply ctx c world := do
     let base := world.made[c.i]!
-    cover 10 "a signature made by a command is signed again or changed"
-      (c.i ≥ 2)
+    onMade c.i
     (← judge ctx world base.pk base.m (flipBit base.sig c.pos c.bit)) === false
     pure world
 
+/-- A signature under another key, the key of one of these kinds. -/
+def present (kinds : Range Nat) (ctx : Context) (world : World) :
+    Gen (CommandWrapper World IO) :=
+  Command.wrap ctx <$> (PresentCmd.mk <$>
+    Gen.nat (.constant 0 (max 0 (world.count - 1))) <*> Gen.nat kinds)
+
+/-- Zero bytes after the key, the message or the signature of a signature
+made, few enough to fall in the padding of the canonical call. -/
+def lengthen (part : Nat) (ctx : Context) (world : World) :
+    Gen (CommandWrapper World IO) :=
+  Command.wrap ctx <$> (LengthCmd.mk <$>
+    Gen.nat (.constant 0 (max 0 (world.count - 1))) <*> pure part <*>
+    ((fun n => .append (List.replicate n 0)) <$> Gen.nat (.constant 1 8)))
+
 def script : List (Context → World → Gen (CommandWrapper World IO)) :=
   [Command.gen SignCmd, Command.gen SignCmd, Command.gen ResignCmd,
-    Command.gen ReuseCmd, Command.gen PresentCmd, Command.gen ResignCmd,
-    Command.gen TamperCmd, Command.gen PresentCmd, Command.gen ReuseCmd,
+    Command.gen ReuseCmd, present (.constant 0 3), lengthen 0,
+    Command.gen ResignCmd, Command.gen TamperCmd, present (.constant 4 5),
+    lengthen 1, Command.gen ReuseCmd, lengthen 2, Command.gen LengthCmd,
     Command.gen TamperCmd, Command.gen SignCmd]
 
 /-- The key of the first two signatures. -/
@@ -338,7 +414,7 @@ def firstSignatures (ctx : Context) (world : World) : TestT IO World := do
 
 def signed (mode : Mode) (ctx : Context) (sequences : Nat) : Property IO :=
   let run := scenarioFrom (pure World.start) mode ctx script
-    (range := .constant 1 7) (setup := firstSignatures ctx)
+    (range := .constant 2 10) (setup := firstSignatures ctx)
   match mode with
   | .deterministic => run.withCoverFrom 2
   | .madhouse => (run.withTests sequences).withCoverFrom 100
