@@ -19,7 +19,11 @@ calls:
   non-canonical forms, against an independent decoder model;
 * calls with value and calls with a changed selector;
 * calls with any gas, and calls through CALL, STATICCALL, DELEGATECALL and
-  CALLCODE, against the direct call with gas to spare.
+  CALLCODE, against the direct call with gas to spare;
+* the creation bytecode and the library of `evm/src/LeanXmss.sol`
+  (`Property/Evm/Creation.lean`);
+* a caller that forwards its gas, and each fork from Shanghai on
+  (`Property/Evm/Rules.lean`).
 
 The verifier takes the canonical encoding of a 40-byte key, a 40-byte message
 and a 2,264-byte signature, and reverts on any other call data, with no data.
