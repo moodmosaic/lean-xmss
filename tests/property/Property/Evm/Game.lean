@@ -10,11 +10,13 @@ made.  The model here is that state, and its answer for any bytes is that
 they are a signature made.
 
 The commands sign a fresh leaf of a key, sign the same message again at
-another randomizer, and flip a bit; after each, the specification, the
-Python reference and the EVM verifier are all asked and must answer as the
-model.  The commands are types with a `Command` instance each, and
-`scenarioFrom` runs them once, in order, or in random sequences when the
-environment has `MADHOUSE=1`.
+another randomizer, sign another message at a leaf already used, and flip a
+bit; after each, the specification, the Python reference and the EVM verifier
+are all asked and must answer as the model.
+
+The commands are types with a `Command` instance each, and `scenarioFrom` runs
+them once, in order, or in random sequences when the environment has
+`MADHOUSE=1`.
 
 A fresh leaf is signed by `xmss.sign` itself; only a signature at a later
 randomizer, which `xmss.sign` does not make, comes from the oracle's own
@@ -48,6 +50,8 @@ structure World where
   used : List (String × Nat) := []
   /-- The signatures made, in order: `count` of them once a command ran. -/
   made : Array Base := #[]
+  /-- The leaf indices at which a key signed two messages. -/
+  reused : List (String × Nat) := []
   deriving Inhabited
 
 abbrev Context := Verifier
@@ -77,8 +81,21 @@ def signAt (ctx : Context) (key : Key) (leaf : Nat) (m : List UInt8) :
     toString key.last, toString leaf, hex m]
   pure ⟨key, pk, m, leaf, sig⟩
 
+/-- What holds of the model after every command: it has the signatures it
+counted, each at a leaf it holds as used, and two messages at each leaf it
+holds as reused. -/
+def World.sound (world : World) : Bool :=
+  world.made.size == world.count &&
+    world.made.all (fun base =>
+      world.used.contains (base.key.signName, base.leaf)) &&
+    world.reused.all fun name =>
+      (world.made.filter fun base =>
+        (base.key.signName, base.leaf) == name).any fun base =>
+          world.made.any fun other =>
+            (other.key.signName, other.leaf) == name && other.m != base.m
+
 def judge (ctx : Context) (world : World) (pk m sig : List UInt8) : TestT IO Bool := do
-  world.made.size === world.count
+  ensure world.sound "the model lost count of what was signed"
   let expected := world.accepts pk m sig
   run (verify pk m sig) === expected
   let answer ← ctx.oracle.ask ["verify", hex pk, hex m, hex sig]
@@ -146,6 +163,59 @@ instance : Command ResignCmd World Context IO where
     (← judge ctx world base.pk base.m base.sig) === true
     pure world
 
+/-- The chain values of a signature, one for each chain. -/
+def chainValues (sig : List UInt8) : List (List UInt8) :=
+  chunks ((sig.drop (4 + N)).take (V * N)) N
+
+/-- A second message at a leaf already signed at.
+
+The scheme is stateful: a one-time key that signs two messages opens its
+chains at two sets of digits, and a forger may combine them.  Neither the
+signer nor a verifier sees it, so this is not refused.  The model keeps both
+signatures and the reuse, both must verify, and each must be a signature of
+the same one-time key: a chain value of one, walked to the digit of the other,
+is the other's. -/
+structure ReuseCmd where
+  i : Nat
+  m : List UInt8
+
+instance : Command ReuseCmd World Context IO where
+  label c := s!"the message {hex c.m} at the leaf of signature {c.i}"
+  build _ := ReuseCmd.mk 0 <$> genMessage
+  buildIn _ world :=
+    ReuseCmd.mk <$> Gen.nat (.constant 0 (max 0 (world.count - 1))) <*>
+      genMessage
+  next _ _ world := { world with count := world.count + 1 }
+  check _ c world := c.i < world.count
+  apply ctx c world := do
+    let base := world.made[c.i]!
+    -- A message other than the one signed there.
+    let m := if c.m == base.m then flipBit c.m 0 0 else c.m
+    let again ← signAt ctx base.key base.leaf m
+    again.pk === base.pk
+    ensure (again.sig != base.sig)
+      "another message at a leaf has the signature of the first"
+    let name := (base.key.signName, base.leaf)
+    let world := { world.add again with
+      reused := if world.reused.contains name then world.reused
+        else name :: world.reused }
+    (← judge ctx world again.pk m again.sig) === true
+    (← judge ctx world base.pk base.m base.sig) === true
+    (← judge ctx world base.pk base.m again.sig) === false
+    (← judge ctx world base.pk m base.sig) === false
+    let P := base.pk.take N
+    let root := base.pk.drop N
+    let x := run (digits P root base.leaf base.m ((base.sig.drop 4).take N))
+    let y := run (digits P root base.leaf m ((again.sig.drop 4).take N))
+    let pairs := (chainValues base.sig).zip (chainValues again.sig)
+    for ((a, b), i) in pairs.zipIdx do
+      let (xi, yi) := (x.getD i 0, y.getD i 0)
+      let (start, stop) := if xi ≤ yi then (a, b) else (b, a)
+      ensure (run (chain P base.leaf i start (min xi yi) (max xi yi)) == stop)
+        s!"chain {i} of the two signatures is not of one one-time key"
+    cover 10 "a leaf signs two messages" true
+    pure world
+
 /-- A bit of a signature made is flipped. -/
 structure TamperCmd where
   i : Nat
@@ -168,8 +238,9 @@ instance : Command TamperCmd World Context IO where
     pure world
 
 def script : List (Context → World → Gen (CommandWrapper World IO)) :=
-  [Command.gen SignCmd, Command.gen SignCmd, Command.gen ResignCmd, Command.gen ResignCmd,
-    Command.gen TamperCmd, Command.gen TamperCmd, Command.gen SignCmd]
+  [Command.gen SignCmd, Command.gen SignCmd, Command.gen ResignCmd,
+    Command.gen ReuseCmd, Command.gen ResignCmd, Command.gen TamperCmd,
+    Command.gen ReuseCmd, Command.gen TamperCmd, Command.gen SignCmd]
 
 /-- The key of the first two signatures. -/
 def firstKey : Key := ⟨0, 0, 15⟩
