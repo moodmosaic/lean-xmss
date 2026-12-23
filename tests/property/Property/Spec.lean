@@ -240,19 +240,32 @@ def genLeaves (height blocks : Nat) : Gen (List (List UInt8)) := do
   let leafGen := Gen.frequency [(2, genBytesN N), (1, genBytes (.linear 0 30))]
   Gen.list (.singleton (2 ^ height * blocks)) leafGen
 
+/-- `merkle` on forests of whole trees and `climb` on any path, against the
+functions of the same names.
+
+The trees are up to height 8 and start at the first indices or at the last
+ones below `2^32`, where a node index is near the top of its four bytes.  A
+path is up to two siblings longer than the tree is high. -/
 def merkleAndClimb (oracle : Oracle) : Property IO := propertyM do
-  let height ← forAll (Gen.nat (.constant 0 4))
+  let height ← forAll (Gen.frequency [
+    (3, Gen.nat (.constant 0 4)), (1, Gen.nat (.constant 5 8))])
   let blocks ← forAll (Gen.nat (.constant 1 3))
-  let first ← forAll (Gen.nat (.constant 0 4))
-  let first := first * 2 ^ height
+  let fromTop ← forAll Gen.bool
+  let block ← forAll (Gen.nat (.constant 0 4))
+  let first := if fromTop then 2 ^ H - (block + blocks) * 2 ^ height
+    else block * 2 ^ height
   let leaves ← forAllWith (fun _ => "...") (genLeaves height blocks)
   let P ← forAllWith hex genP
   let value ← forAllWith hex (genBytes (.linear 0 40))
   let e ← forAll genLeaf
-  let pathLen ← forAll (Gen.nat (.constant 0 4))
+  let pathLen ← forAll (Gen.frequency [
+    (3, Gen.nat (.constant 0 4)), (1, Gen.nat (.constant (H - 2) (H + 2)))])
   let path ← forAllWith (fun _ => "...") (Gen.list (.singleton pathLen) (genBytesN N))
   pure do
     classify "height zero" (height = 0)
+    classify "a tree above height 4" (height > 4)
+    classify "the last leaf is 2^32 - 1" (first + leaves.length = 2 ^ H)
+    classify "a path to the root or past it" (pathLen ≥ H)
     let levels := run (merkle (treeNode P) first height leaves)
     levelsText levels === (← oracle.ask ["merkle", hex P, toString first, toString height, hexList leaves])
     let top := run (climb (treeNode P) value e path)
@@ -287,7 +300,100 @@ def genSeed32 : Gen (List UInt8) :=
     (1, (List.replicate 32 ·) <$> Gen.integral (.constant 0 3)),
     (2, genBytesN 32)]
 
-/-- `keygen S b` at a small `b` against `keygen_range(S, 0, 2^b - 1)`: the
+/-- A height of the tree, at its ends half of the time. -/
+def genLevel : Gen Nat :=
+  Gen.frequency [
+    (1, Gen.element [0, 1, H - 2, H - 1, H]), (1, Gen.nat (.constant 0 H))]
+
+/-- The first call of `keygen S b` at any `b`: the SHAKE256 call that gives
+`P ‖ SK.prf`, against `xmss.keys(S, 0, 2^b - 1)`.
+
+`keygen` hashes `2^b` one-time keys, so above a small `b` it cannot be run to
+its end.  Its first call binds the range of the key, `0` and `2^b - 1` on four
+bytes each, and the run is stopped at that call: at `b = 32` the last leaf
+index is `2^32 - 1`, the greatest that four bytes hold. -/
+def keygenDerives (oracle : Oracle) : Property IO := propertyM do
+  let S ← forAllWith hex (Gen.frequency [
+    (3, genSeed32), (1, genBytes (.linear 0 64))])
+  let b ← forAll genLevel
+  pure do
+    classify "the whole tree, b = 32" (b = H)
+    classify "half the tree, b = 31" (b = H - 1)
+    classify "one leaf, b = 0" (b = 0)
+    let calls := runFirst 1 (keygen S (Fin.ofNat (H + 1) b))
+    calls.count === 1
+    calls.other === 0
+    match calls.forward[0]? with
+    | none => failWith "keygen made no call"
+    | some (input, output) =>
+      ensure (startsHash input) "the first call of keygen goes on another hash"
+      let o := (rateOf output).take (N + 32)
+      let answer ← oracle.ask ["keys", hex S, "0", toString (2 ^ b - 1)]
+      match answer.splitOn "\t" with
+      | [p, prf] =>
+        sameText "P" (hex (o.take N)) p
+        sameText "SK.prf" (hex (o.drop N)) prf
+      | _ => failWith s!"the oracle answered {answer}"
+
+/-- `merkle` above `2^b` drawn leaves and `spine` from its top to the root, put
+together as `keygen` does, against `xmss.merkle` with the surrogates of
+`keygen_range`.
+
+The leaves are any bytes and not one-time keys, so `b` goes to 8 at the cost
+of `2^b - 1` nodes, and each of the `32 - b` levels above is a surrogate and a
+node. -/
+def treeToRoot (oracle : Oracle) : Property IO := propertyM do
+  let b ← forAll (Gen.frequency [
+    (1, Gen.nat (.constant 0 4)), (1, Gen.nat (.constant 5 8))])
+  let leaves ← forAllWith (fun _ => "...")
+    (Gen.list (.singleton (2 ^ b)) (genBytesN N))
+  let P ← forAllWith hex (genBytesN N)
+  let S ← forAllWith hex genSeed32
+  pure do
+    classify "a tree above height 4" (b > 4)
+    let (levels, calls) := runCounted do
+      let kept ← merkle (treeNode P) 0 b leaves
+      let above ← spine P S b ((kept.getD b []).getD 0 []) (H - b)
+      pure (kept.dropLast ++ above)
+    sameText "the levels" (levelsText levels)
+      (← oracle.ask
+        ["surrogatetree", hex P, hex S, toString b, hexList leaves])
+    levels.length === H + 1
+    calls.count === 2 ^ b - 1 + 2 * (H - b)
+    calls.other === 0
+
+/-- `spine P S z top k` from any level `z`, against `xmss.climb`.
+
+The node at `0` of level `z` is where a drawn leaf climbs to by `z` drawn
+siblings, so `z` goes to 32 at no cost.  `xmss.climb`, which is the climb of
+the verifier, then goes on from the leaf by those siblings and the surrogates:
+its value after each sibling is the node of that level.  At `z = 32` the spine
+is the root alone, and at `z = 31` one surrogate and the root. -/
+def spineClimbs (oracle : Oracle) : Property IO := propertyM do
+  let z ← forAll genLevel
+  let leaf ← forAllWith hex (genBytesN N)
+  let lower ← forAllWith (fun _ => "...")
+    (Gen.list (.singleton z) (genBytesN N))
+  let P ← forAllWith hex (genBytesN N)
+  let S ← forAllWith hex genSeed32
+  pure do
+    classify "from the root, z = 32" (z = H)
+    classify "one level below the root, z = 31" (z = H - 1)
+    classify "from the leaf, z = 0" (z = 0)
+    let top := run (climb (treeNode P) leaf 0 lower)
+    let (levels, calls) := runCounted (spine P S z top (H - z))
+    sameText "the levels" (levelsText levels)
+      (← oracle.ask ["spineclimb", hex P, hex S, toString z, hex leaf,
+        hexList lower])
+    levels.length === H - z + 1
+    calls.count === 2 * (H - z)
+    calls.other === 0
+    -- The verifier of the specification climbs to the same root.
+    let surrogates := levels.dropLast.map (·.getD 1 [])
+    run (climb (treeNode P) leaf 0 (lower ++ surrogates)) ===
+      (levels.getLastD []).getD 0 []
+
+/-- `keygen S b` at `b` from 0 to 6 against `keygen_range(S, 0, 2^b - 1)`: the
 public key, the randomizer's secret and the levels the key keeps, with the
 permutations and hash calls that `scripts/scheme.py` counts.
 
@@ -296,11 +402,15 @@ message that the oracle chose for a search of at most 200 attempts: a search
 takes 84,000 on average, ten seconds of the specification. -/
 def prunedKey (oracle : Oracle) : Property IO := propertyM do
   let S ← forAllWith hex genSeed32
-  let b ← forAll (Gen.nat (.constant 0 3))
-  let e ← forAll (Gen.nat (.constant 0 (2 ^ b - 1)))
+  let b ← forAll (Gen.frequency [
+    (3, Gen.nat (.constant 0 3)), (1, Gen.nat (.constant 4 6))])
+  let e ← forAll (Gen.frequency [
+    (1, Gen.element [0, 2 ^ b - 1]), (1, Gen.nat (.constant 0 (2 ^ b - 1)))])
   let nonce ← forAll (Gen.nat (.constant 0 (2 ^ 32 - 1)))
   pure do
     classify "the key of one leaf" (b = 0)
+    classify "a key above b = 3" (b > 3)
+    classify "the first leaf of the key" (e = 0)
     classify "the last leaf of the key" (e = 2 ^ b - 1)
     let ((pk, sk), calls) := runLogged (keygen S (Fin.ofNat (H + 1) b))
     let answer ← oracle.ask ["speckey", hex S, toString b]
@@ -706,8 +816,16 @@ def main (args : List String) : IO UInt32 := do
     ("the secrets and the one-time key", (secretsAndWots oracle).withTests (max 5 (cases / 10))),
     ("a chain at any start and stop", ((chainFunction oracle).withTests cases).withCoverFrom long),
     ("the digest digits at any index", (digitsFunction oracle).withTests cases),
-    ("the tree levels and the climb to the root", (merkleAndClimb oracle).withTests cases),
+    ("the tree levels and the climb to the root",
+      ((merkleAndClimb oracle).withTests cases).withShrinkTries 100),
     ("the keys of a seed at any range", (keysFunction oracle).withTests cases),
+    ("keygen derives the keys of the leaves below 2^b",
+      (keygenDerives oracle).withTests cases),
+    ("the tree above drawn leaves, to the root",
+      ((treeToRoot oracle).withTests
+        (max 10 (cases / 4))).withShrinkTries 100),
+    ("the spine from any level is the climb of the verifier",
+      (spineClimbs oracle).withTests cases),
     ("a key pruned at a small b and its signature",
       ((prunedKey oracle).withTests (max 3 (cases / 10))).withShrinkTries 10),
     ("the randomizer search from any start", (randomizerFunction oracle).withTests cases),

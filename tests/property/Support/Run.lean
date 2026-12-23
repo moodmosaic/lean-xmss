@@ -64,11 +64,34 @@ def loggingF : QueryImpl RandomPermutationOracles (StateM Calls)
     modify fun calls => { calls with other := calls.other + 1 }
     pure y
 
+/-- The oracles answered by Keccak-f[1600], keeping every call, up to the
+call numbered `limit`.  That call is kept and the run ends at it, before the
+computation does anything with its answer. -/
+def stoppingF (limit : Nat) :
+    QueryImpl RandomPermutationOracles (ExceptT Unit (StateM Calls))
+  | .inl n => do
+    modify fun calls => { calls with other := calls.other + 1 }
+    pure (0 : Fin (n + 1))
+  | .inr (.forward x) => do
+    let y := Keccak.keccakF1600 x
+    modify fun calls =>
+      { calls with
+        count := calls.count + 1, forward := calls.forward.push (x, y) }
+    if (← get).count ≥ limit then throw () else pure y
+  | .inr (.inverse y) => do
+    modify fun calls => { calls with other := calls.other + 1 }
+    pure y
+
 /-- A run and the number of its calls of the permutation. -/
 def runCounted {α : Type} (x : Perm α) : α × Calls := (simulateQ countingF x).run {}
 
 /-- A run and its calls of the permutation. -/
 def runLogged {α : Type} (x : Perm α) : α × Calls := (simulateQ loggingF x).run {}
+
+/-- The first `limit` calls of the permutation of a run, which is stopped at
+the last of them.  A computation too long to finish can be read this far. -/
+def runFirst {α : Type} (limit : Nat) (x : Perm α) : Calls :=
+  ((simulateQ (stoppingF limit) x).run.run {}).2
 
 /-! ### The hash inputs of a run, read back from its calls of the permutation
 

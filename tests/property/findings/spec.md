@@ -9,11 +9,19 @@ At 100 cases per property it also checks:
 - `be` and `toNat` at widths 0 to 40, including numbers past their width;
 - `adrs` at each field, within and past its bytes;
 - `th`, `treeNode`, `secrets`, `wotsSecrets`, `wotsPk`, `chain`, `digits`;
-- `merkle` at heights 0 to 4 on aligned forests, and `climb`;
+- `merkle` at heights 0 to 8 on aligned forests, at the first leaf indices
+  and at the last ones below `2^32`, and `climb` on paths of up to 34
+  siblings;
 - key derivation (`keys`) at any 32-bit range and seed length 0 to 64;
-- `keygen` at `b` from 0 to 3 against `keygen_range(S, 0, 2^b - 1)`, with its
+- the first call of `keygen` at any `b`, 0, 31 and 32 among them, against
+  `keys(S, 0, 2^b - 1)`;
+- `merkle` above `2^b` drawn leaves and `spine` from its top, to the root,
+  for `b` from 0 to 8, against `xmss.merkle` with the surrogates;
+- `spine` from any level, 0, 31 and 32 among them, against `xmss.climb`;
+- `keygen` at `b` from 0 to 6 against `keygen_range(S, 0, 2^b - 1)`, with its
   surrogates, its permutations and its hash calls, and `sign` with that key
-  at one of its leaves against `xmss.sign`, byte for byte;
+  at its first leaf, its last or any other against `xmss.sign`, byte for
+  byte;
 - the randomizer search from any start and 0 to 20 attempts, including the
   wrap at `2^160 - 5` with a message whose digest at `R = 0` is a codeword;
 - the three vectors of `formal/Tests/Spec.lean`, every mutation field, and
@@ -166,9 +174,15 @@ No disagreement was found between the specification and `evm/xmss.py` on:
 - `sign` at a leaf from 1024 on of the key over `0..=2047`, where the block
   of one-time keys that the signer rebuilds does not start at leaf 0, against
   the Python signer (`slow-property`);
+- `sign` at the first, the last or any other leaf of one of the last four
+  blocks of 1,024 below `2^b`, for `b` from 12 to 32, against the Python
+  signer with a key over that block, and its refusal at `2^b`
+  (`slow-property`);
+- `keygen` whole at `b = 10` and `b = 11`, against `keygen_range`
+  (`slow-property`);
 - the verifier on the repository vectors, random mutations, digit sums off by
   one and a root one bit away;
 - the permutation costs of verification (126 permutations, 114 Keccak-256
   calls), key generation (266 * 2^32, and `266 * 2^b + 2 * (32 - b)` run for
-  `b` from 0 to 3), signing fixed cost (272,556) and the search bound
-  (9,627,535).
+  `b` from 0 to 6, 10 and 11), signing fixed cost (272,556) and the search
+  bound (9,627,535).
