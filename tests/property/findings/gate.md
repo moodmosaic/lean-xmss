@@ -60,7 +60,9 @@ python3 -c 'print(len(bytes.fromhex(
 prints 798, the 18 bytes of the constructor and the 780 of the runtime.  923
 was the length with the 905-byte runtime.  Commit `0dae538` (#78) made the
 runtime 780 bytes and changed line 22 of that file and the two figures of the
-top `README.md`, which says 798; line 23 was left.
+top `README.md`, which says 798; line 23 was left.  Upstream pull request #84
+corrects the figure and is open at `85ea0cc`; when it is merged this property
+passes and moves to the group that must pass.
 
 Property: `the initcode length in evm/README.md is that of the file`, in
 `Property/Gate.lean`, findings group.  The other three figures are properties
