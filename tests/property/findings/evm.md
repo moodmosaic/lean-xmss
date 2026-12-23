@@ -45,6 +45,11 @@ choice (#78), and the driver holds each revert to that false.
   randomizers, and has bits flipped; after each command the specification,
   the Python reference and the EVM verifier answer as the model of which bytes
   were signed.  `MADHOUSE=1` runs the same commands as random sequences.
+- In the scenario a key also signs a second message at a leaf it has used.
+  Nothing refuses it, since the state is the signer's caller's.  Both
+  signatures verify in all three, neither verifies for the message of the
+  other, and they are of one one-time key: each chain value of one, walked
+  by `Spec.chain` to the digit of the other, is the other's.
 
 ## Gas
 
