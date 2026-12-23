@@ -477,6 +477,11 @@ def main (args : List String) : IO UInt32 := do
     ("a caller left the least gas forwards the bound, and one less does not",
       (((forwardsTheBound v d).withTests cases).withCoverFrom
         long).withShrinkTries 40),
+    ("the frame is the same at every fork from Shanghai on",
+      (((sameOnEveryFork v d).withTests quarter).withCoverFrom
+        long).withShrinkTries 40),
+    ("before Shanghai the verifier and its constructor stop at PUSH0",
+      (beforeShanghai v d).withTests 1),
     ("what the keys have signed is what the three verifiers take",
       signed mode v cases)] select
   pure (if ok then 0 else 1)

@@ -177,6 +177,30 @@ the verifier's address warm or cold.
 - The frame runs as the call does with that gas.  With 19,847 or more it
   answers, and no call drawn uses more.
 
+## Forks
+
+EELS 2.20.0 holds six forks from Shanghai on: Shanghai, Cancun, Prague, Osaka,
+BPO1 and BPO2.  The driver reads the list from the package.
+
+- At each of them the frame of the verifier is the frame at Prague: the
+  status, the output, the gas, every KECCAK256 input, the flag and the data
+  that a caller reads, what changed and the instructions run.  It is entered
+  directly and through each call kind, with any gas, and with value.
+- The creation bytecode and the forwarded gas are drawn at each of the six,
+  and the library from Prague, the fork that the compiler of
+  `evm/foundry.toml` writes for.
+- At Paris, the fork before, a call fails at PUSH0, the second instruction
+  of the verifier, and takes all its gas.  A creation fails at the seventh
+  of the constructor, with value or without, and makes nothing.
+
+No fork after Prague that the specs hold moves the gas of the frame.  The cap
+on the gas of a transaction (EIP-7825, Osaka) and the floor on the cost of
+its call data (EIP-7623, Prague) are rules of the transaction, outside the
+frame.  The specs hold no Amsterdam, so neither the repricing of that fork
+nor the state gas meter of EIP-8037 runs here.  Upstream's pull request 64
+states its main theorem from Shanghai on, and at Glamsterdam for the rules
+that EthLib holds, on its one gas counter; nothing here speaks to that part.
+
 ## Gas
 
 The verifier's callee gas in EELS fits the exact linear model
@@ -212,8 +236,9 @@ return data, in any call kind, and not an answer of `false`.
 
 ## Not covered
 
-- Glamsterdam gas changes (see `README.md` on EIP-8038), and the rules of a
-  fork other than Prague.
+- Glamsterdam: the specs hold no fork after BPO2, so the gas changes of that
+  fork (see `README.md` on EIP-8038) and the state gas meter of EIP-8037 do
+  not run here.
 - A call that uses all of the 19,847: the codeword of forty digits 1 and
   forty digits 3.
 - A whole transaction: its intrinsic gas, the floor of EIP-7623 and the cap

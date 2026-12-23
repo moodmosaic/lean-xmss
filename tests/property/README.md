@@ -110,5 +110,7 @@ lists the mutation controls.
   blocks between the second and the last four are not signed in.  The Python
   signer and the verifier are tested at any leaf.
 - `merkle` heights above 8.
-- Glamsterdam gas changes, and the full `lake build` of `formal/`.
+- Glamsterdam: the execution specs at 2.20.0 hold no fork after BPO2.
+- A whole transaction around a call or a creation, and the full `lake build`
+  of `formal/`.
 - The residual proof and security questions of `audit/audit-scope.md`.
