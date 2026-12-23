@@ -255,4 +255,84 @@ def verifierAnswers (v : Verifier) (t : Triple) (expected : Bool) :
       {v.bound}"
   pure result
 
+/-! ### The verifier's frame under a gas limit and a call kind -/
+
+/-- The verifier's frame as the oracle ran it with some gas: entered by the
+message itself, or by one call of a forwarder that returns what it saw of
+the frame. -/
+structure Frame where
+  result : Result
+  /-- The exception that ended the frame, `-` for none and for a revert. -/
+  error : String
+  /-- What the forwarder's call left on its stack. -/
+  flag : Option Nat
+  /-- The return data that the forwarder read after its call. -/
+  returned : List UInt8
+  /-- What changed of the storage, the transient storage, the verifier's
+  balance, the logs or the storage keys read, `-` for none. -/
+  touched : String
+  /-- The instructions that the frame ran, by name. -/
+  opcodes : List String
+
+/-- The verifier's frame with `gas`: for the kind `direct` the message
+itself, else the call of that kind that a forwarder makes.  `wei` goes with
+the message, and from the forwarder with CALL and CALLCODE. -/
+def runFrame (oracle : Oracle) (kind : String) (calldata : List UInt8)
+    (gas wei : Nat) : TestT IO Frame := do
+  let answer ← oracle.ask
+    ["frame", kind, hex calldata, toString gas, toString wei]
+  match answer.splitOn "\t" with
+  | [status, output, used, inputs, error, flag, returned, touched, opcodes] =>
+    match unhex? output, used.toNat?, parseInputs inputs, unhex? returned with
+    | some output, some used, some inputs, some returned =>
+      pure ⟨⟨status, output, used, inputs⟩, error, flag.toNat?, returned,
+        touched, if opcodes = "-" then [] else opcodes.splitOn ","⟩
+    | _, _, _, _ => failWith s!"the oracle answered {answer.take 200}"
+  | _ => failWith s!"the oracle answered {answer.take 200}"
+
+/-- Whether an instruction reads its operands, the memory, the code, and the
+data and the value of the call, and nothing else: not the state, the block,
+the caller, the return data of a call or the gas left. -/
+def pureOpcode (name : String) : Bool :=
+  name.startsWith "PUSH" || name.startsWith "DUP" ||
+  name.startsWith "SWAP" ||
+  ["ADD", "MUL", "SUB", "DIV", "SDIV", "MOD", "SMOD", "ADDMOD", "MULMOD",
+    "EXP", "SIGNEXTEND", "LT", "GT", "SLT", "SGT", "EQ", "ISZERO", "AND",
+    "OR", "XOR", "NOT", "BYTE", "SHL", "SHR", "SAR", "KECCAK", "CALLVALUE",
+    "CALLDATALOAD", "CALLDATASIZE", "CALLDATACOPY", "CODESIZE", "CODECOPY",
+    "POP", "MLOAD", "MSTORE", "MSTORE8", "MSIZE", "MCOPY", "JUMP", "JUMPI",
+    "PC", "JUMPDEST", "STOP", "RETURN", "REVERT"].contains name
+
+/-- The frame changed nothing and ran pure instructions alone. -/
+def Frame.changedNothing (frame : Frame) : TestT IO Unit := do
+  ensure (frame.touched == "-") s!"the call changed: {frame.touched}"
+  match frame.opcodes.filter (!pureOpcode ·) with
+  | [] => pure ()
+  | others => failWith s!"the verifier ran {", ".intercalate others}"
+
+/-- A frame with `gas` against the call that has gas to spare.  With the gas
+that call uses, or more, the frame is that call: the answer, the gas and
+every KECCAK256 input.  With less it runs out of gas: it returns nothing,
+uses what it had, and hashed what the call hashes first. -/
+def limitedAs (ample : Result) (gas : Nat) (frame : Frame) :
+    TestT IO Unit := do
+  let result := frame.result
+  if gas ≥ ample.gas then
+    ensure (result.status == ample.status && result.output == ample.output)
+      s!"with {gas} gas the verifier gives {result.status} \
+        {hex result.output}, and with gas to spare {ample.status} \
+        {hex ample.output}"
+    result.gas === ample.gas
+    ensure (result.inputs == ample.inputs)
+      "the verifier hashes other inputs than with gas to spare"
+    frame.error === "-"
+  else
+    ensure (result.status == "halt" && frame.error == "OutOfGasError")
+      s!"with {gas} gas of the {ample.gas} that the call uses, the verifier \
+        gives {result.status} {hex result.output}"
+    result.output === []
+    result.gas === gas
+    ensure (result.inputs.isPrefixOf ample.inputs)
+      "out of gas, the verifier hashed what the call does not"
+
 end EvmProperty

@@ -12,7 +12,7 @@ repository's own checks.
 | --- | --- | --- |
 | `hash-property` | `Scheme/Keccak.lean`, `Scheme/Shake.lean` | hashlib, pycryptodome, FIPS 202 |
 | `spec-property` | each function of `Scheme/Spec.lean`, its search and its costs | `evm/xmss.py`; `scripts/scheme.py` |
-| `evm-property` | the answer or the revert, every KECCAK256 input and the gas of `evm/bytecode/leanxmss.hex` | `Spec.verify`, `evm/xmss.py`, a decoder model |
+| `evm-property` | the answer or the revert, every KECCAK256 input and the gas of `evm/bytecode/leanxmss.hex`, with any gas and through each call kind | `Spec.verify`, `evm/xmss.py`, a decoder model |
 | `gate-property` | `scripts/check.py` on this tree and on one-change copies; the bytecode lengths in the READMEs | a change of one file; the bytecode files |
 | `slow-property` | whole signatures of the 1,024-leaf pruned key at leaves 0, 235, 1023, of a 2,048-leaf key at a leaf from 1024 on, and at the last leaves below `2^b` for `b` up to 32; `keygen` whole at `b = 10` and `11` | `evm/xmss.py`, the repository vector |
 

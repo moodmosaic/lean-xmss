@@ -16,7 +16,9 @@ calls:
 * signatures changed in one field, signed for another root, cut or extended;
 * call data in the canonical `abi.encodeCall` encoding, and malformed or
   non-canonical forms, against an independent decoder model;
-* calls with value and calls with a changed selector.
+* calls with value and calls with a changed selector;
+* calls with any gas, and calls through CALL, STATICCALL, DELEGATECALL and
+  CALLCODE, against the direct call with gas to spare.
 
 The verifier takes the canonical encoding of a 40-byte key, a 40-byte message
 and a 2,264-byte signature, and reverts on any other call data, with no data.
@@ -324,6 +326,161 @@ def abiModel (v : Verifier) : Property IO :=
         | _, _, _ => failWith s!"the oracle answered {vectorText.take 200}"
       | _ => failWith s!"the oracle answered {vectorText.take 200}"
 
+/-! ### The gas of the call and the kind of the call
+
+The verifier reads its call data and the value of its call, and nothing of
+the state, the caller or the gas left.  So a call answers the same with any
+gas that is enough and through any call kind, and with too little gas it
+fails whole: there is no gas at which it answers otherwise. -/
+
+/-- The gas of a frame, from the gas that the call uses with gas to spare. -/
+inductive GasLimit where
+  | ample
+  | exact
+  | below (count : Nat)
+  | above (count : Nat)
+  | share (permille : Nat)
+  | fixed (gas : Nat)
+  deriving Repr
+
+def GasLimit.of (used : Nat) : GasLimit → Nat
+  | .ample => 15000000
+  | .exact => used
+  | .below count => used - count
+  | .above count => used + count
+  | .share permille => used * permille / 1000
+  | .fixed gas => gas
+
+def genGasLimit : Gen GasLimit :=
+  Gen.frequency [
+    (3, pure .exact),
+    (3, pure (.below 1)),
+    (1, .below <$> Gen.nat (.constant 2 200)),
+    (1, .above <$> Gen.nat (.constant 1 200)),
+    (3, .share <$> Gen.nat (.constant 0 999)),
+    (1, .fixed <$> Gen.element [0, 1, 187, 188, 189])]
+
+/-- The verifier with any gas: the answer it gives with gas to spare, for the
+same gas and the same hashes, or out of gas with nothing returned.
+
+The least gas that answers is the gas the call uses.  `answersAsSpec` and
+`rootCompared` hold that gas to the model of the digits for a call that
+reaches the root, and `reverted` to the gas of every revert, so one gas less
+than the model says is out of gas. -/
+def gasLimited (v : Verifier) : Property IO :=
+  propertyM do
+    let oracle := v.oracle
+    let key ← forAll genKey
+    let m ← forAllWith hex genMessage
+    let change ← forAll genChange
+    let limit ← forAll genGasLimit
+    pure do
+      let (t, _) ← materialize oracle key m change
+      let calldata := encodeCanonical v.selector t
+      let ample ← callVerifier oracle calldata
+      let gas := limit.of ample.gas
+      annotate s!"{gas} gas, and the call uses {ample.gas}"
+      let frame ← runFrame oracle "direct" calldata gas 0
+      limitedAs ample gas frame
+      let short := gas < ample.gas
+      cover 5 "the gas of the answer and no more" (gas = ample.gas)
+      cover 5 "one gas short of the answer" (gas + 1 = ample.gas)
+      cover 3 "out of gas after the last hash"
+        (short && frame.result.inputs.length = acceptingHashes)
+      classify "out of gas before any hash"
+        (short && frame.result.inputs.isEmpty)
+      classify "the call accepts with gas to spare" (ample.output = word 1)
+      classify "the call reverts with gas to spare" (ample.status = "revert")
+
+/-- A call kind and the value that the verifier's frame sees through it. -/
+def genKind : Gen (String × Nat) :=
+  Gen.frequency [
+    (5, (·, 0) <$>
+      Gen.element ["call", "staticcall", "delegatecall", "callcode"]),
+    (1, do
+      let kind ← Gen.element ["call", "delegatecall", "callcode"]
+      let wei ← Gen.element [1, 10 ^ 18]
+      pure (kind, wei))]
+
+/-- The gas that a forwarder asks for the verifier, to spare most often. -/
+def genKindLimit : Gen GasLimit :=
+  Gen.frequency [
+    (4, pure .ample), (2, pure .exact), (2, pure (.below 1)),
+    (1, .share <$> Gen.nat (.constant 0 999))]
+
+/-- The verifier entered by CALL, STATICCALL, DELEGATECALL and CALLCODE.
+
+Its frame is that of the direct call: the answer, the gas and every KECCAK256
+input, and with less gas than that it runs out as the direct call does.  The
+caller reads the flag and the return data of that frame.  A value that the
+frame sees makes it revert: one sent by CALL or CALLCODE, or under
+DELEGATECALL the value of the caller's own call. -/
+def callKinds (v : Verifier) : Property IO :=
+  propertyM do
+    let oracle := v.oracle
+    let key ← forAll genKey
+    let m ← forAllWith hex genMessage
+    let change ← forAll genChange
+    let (kind, wei) ← forAll genKind
+    let limit ← forAll genKindLimit
+    pure do
+      let (t, _) ← materialize oracle key m change
+      let calldata := encodeCanonical v.selector t
+      let direct ← callVerifier oracle calldata
+      label kind
+      classify "the frame sees a value" (wei > 0)
+      if wei > 0 then
+        -- CALL and CALLCODE add a stipend to the gas of a call with value,
+        -- so these frames are given gas to spare.
+        let frame ← runFrame oracle kind calldata (GasLimit.ample.of 0) wei
+        reverted v frame.result
+        frame.flag === some 0
+        frame.returned === []
+      else
+        let gas := limit.of direct.gas
+        annotate s!"{gas} gas, and the direct call uses {direct.gas}"
+        let frame ← runFrame oracle kind calldata gas 0
+        limitedAs direct gas frame
+        frame.flag === some (if frame.result.status = "ok" then 1 else 0)
+        frame.returned === frame.result.output
+        cover 5 "the frame runs out of gas" (gas < direct.gas)
+        cover 5 "the frame answers true" (frame.result.output = word 1)
+        classify "the frame reverts" (frame.result.status = "revert")
+
+/-- The direct call, or a call kind and the value that the frame sees. -/
+def genEntry : Gen (String × Nat) :=
+  Gen.frequency [(1, pure ("direct", 0)), (4, genKind)]
+
+/-- A frame of the verifier, however entered and with any gas, changes
+nothing and reads its call alone.
+
+The verifier and the forwarder hold a slot each in storage and in transient
+storage before the call: they hold the same after, no log is made, no storage
+key is read, the caller's under DELEGATECALL and CALLCODE included, and the
+verifier's balance stays zero.  Every instruction that the frame ran is one
+of `pureOpcode`. -/
+def frameReadsItsCall (v : Verifier) : Property IO :=
+  propertyM do
+    let oracle := v.oracle
+    let key ← forAll genKey
+    let m ← forAllWith hex genMessage
+    let change ← forAll genChange
+    let (kind, wei) ← forAll genEntry
+    let limit ← forAll genKindLimit
+    pure do
+      let (t, _) ← materialize oracle key m change
+      let calldata := encodeCanonical v.selector t
+      let direct ← callVerifier oracle calldata
+      let gas := limit.of direct.gas
+      annotate s!"{gas} gas, and the direct call uses {direct.gas}"
+      let frame ← runFrame oracle kind calldata gas wei
+      frame.changedNothing
+      label kind
+      classify "the frame sees a value" (wei > 0)
+      classify "the frame runs out of gas" (frame.error = "OutOfGasError")
+      cover 5 "the frame reaches the root"
+        (frame.result.inputs.length = acceptingHashes)
+
 end EvmProperty
 
 open EvmProperty in
@@ -350,6 +507,15 @@ def main (args : List String) : IO UInt32 := do
         (max 25 (long / 4))).withShrinkTries 40),
     ("call data in the canonical and other encodings, against the decoder model",
       (((abiModel v).withTests cases).withCoverFrom long).withShrinkTries 40),
+    ("with any gas the verifier answers as with gas to spare, or runs out",
+      (((gasLimited v).withTests cases).withCoverFrom long).withShrinkTries
+        40),
+    ("through each call kind the verifier's frame is the direct one",
+      (((callKinds v).withTests cases).withCoverFrom long).withShrinkTries
+        40),
+    ("a frame of the verifier changes nothing and reads its call alone",
+      (((frameReadsItsCall v).withTests cases).withCoverFrom
+        long).withShrinkTries 40),
     ("what the keys have signed is what the three verifiers take",
       signed mode v cases)] select
   pure (if ok then 0 else 1)
