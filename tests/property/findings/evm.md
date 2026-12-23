@@ -8,6 +8,12 @@ every `KECCAK256` input with `formal/Scheme/Spec.lean` run over
 
 No disagreement was found.
 
+The verifier takes one call: the canonical `abi.encodeCall` of a 40-byte key, a
+40-byte message and a 2,264-byte signature, 2,596 bytes.  It reverts on any
+other, with no data.  The specification and `evm/xmss.py` answer false for a
+key, message or signature of another length.  This difference is upstream's
+choice (#78), and the driver holds each revert to that false.
+
 ## What it holds
 
 - The five accepted Foundry vectors and the three vectors of
@@ -18,7 +24,8 @@ No disagreement was found.
   0xfffffffe, 0xffffffff, 0x04030201, 0x04030200` and random 32-bit indices:
   unchanged, signed again at a later randomizer, signed under a root one bit
   away, a bit flipped in the key, message, signature leaf index, randomizer,
-  chain value or sibling, two parts swapped, cut or extended.
+  chain value or sibling, two parts swapped, cut or extended.  A signature cut
+  or extended makes the verifier revert.
 - A root one bit from the key's: the verifier runs all 32 nodes and refuses
   only at the root comparison, on every bit of the 160-bit root.
 - Call data in the canonical `abi.encodeCall` encoding and mutations of it:
@@ -26,7 +33,13 @@ No disagreement was found.
   tail truncation, an offset or length word changed, a byte that must be zero
   set, a gap inserted with offsets moved, other valid-ABI lengths, a changed
   selector, and a non-zero call value.  Each is held to an independent decoder
-  model in `oracle/evm.py` (`model_abi`).
+  model in `oracle/evm.py` (`model_abi`): the canonical call is answered and
+  every other reverts.  Lengths whose encoding keeps the 2,596 bytes (a key of
+  33 to 64 bytes, a signature of 2,241 to 2,272) are drawn on purpose, since
+  only the length words tell them from the canonical call.
+- Every revert returns no data, runs no KECCAK256 and uses the gas of the call
+  with no call data, 188: the verifier checks its call data in one chain with
+  one exit.
 - The stateful scenario of `Property/Evm/Game.lean`: a key over leaves
   `0..=15` signs fresh leaves, signs the same message again at later
   randomizers, and has bits flipped; after each command the specification,
@@ -37,13 +50,13 @@ No disagreement was found.
 
 The verifier's callee gas in EELS fits the exact linear model
 
-    19843 - 21 * n0 + n1
+    19807 - 21 * n0 + n1
 
-for `n0` and `n1` the numbers of zero and one digits in the 80-digit codeword.
-The largest codeword sum gives `n0 = 0, n1 = 40, n2 = 0, n3 = 40`, which the
-driver never needs to draw to check the bound: every accepted, refused and
-reverting call is held under 20,200 warm-call gas.  The observed range at 300
-cases is below that bound.
+for `n0` and `n1` the numbers of zero and one digits in the 80-digit codeword
+(`19843 - 21 * n0 + n1` for the 905-byte runtime).  The driver holds every
+call that reaches the root to this model, accepted or refused there.  The
+most a codeword costs is at `n0 = 0, n1 = 40, n2 = 0, n3 = 40`: 19,847, and
+20,014 with what the Foundry measure adds, under the 20,200 bound.
 
 ## Not covered
 

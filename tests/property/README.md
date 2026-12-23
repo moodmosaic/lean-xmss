@@ -12,7 +12,7 @@ repository's own checks.
 | --- | --- | --- |
 | `hash-property` | `Scheme/Keccak.lean`, `Scheme/Shake.lean` | hashlib, pycryptodome, FIPS 202 |
 | `spec-property` | each function of `Scheme/Spec.lean`, its search and its costs | `evm/xmss.py`; `scripts/scheme.py` |
-| `evm-property` | the answer, every KECCAK256 input and the gas of `evm/bytecode/leanxmss.hex` | `Spec.verify`, `evm/xmss.py`, a decoder model |
+| `evm-property` | the answer or the revert, every KECCAK256 input and the gas of `evm/bytecode/leanxmss.hex` | `Spec.verify`, `evm/xmss.py`, a decoder model |
 | `gate-property` | `scripts/check.py` on this tree and on one-change copies | a change of one file |
 | `slow-property` | whole signatures of the 1,024-leaf pruned key at leaves 0, 235, 1023 | `evm/xmss.py`, the repository vector |
 
@@ -20,6 +20,11 @@ The EVM driver also runs the stateful scenario of
 `Property/Evm/Game.lean` (a key over leaves `0..=15` signs fresh leaves, signs
 again at later randomizers, and has bits flipped; the model says which bytes
 are valid signatures).  `MADHOUSE=1` runs it as random sequences.
+
+The verifier reverts, with no data, on any call that is not the canonical
+encoding of a 40-byte key, a 40-byte message and a 2,264-byte signature.  The
+specification and `evm/xmss.py` answer false for another length, so the driver
+holds a revert to that false.
 
 ## Start here
 
@@ -78,16 +83,16 @@ they are asked.
 | 6 | `scripts/check.py` does not check the README runtime figure | [gate.md](findings/gate.md) |
 
 Findings 1 to 4 and 6 are properties in groups that must fail; finding 5 is
-one property per mutation there.  The EVM driver found no disagreement, on
-the vectors, on generated signatures and mutations, on every KECCAK256 input,
-on the ABI decoder model, or on gas.  [evm.md](findings/evm.md) lists what it
-holds; [sweeps.md](findings/sweeps.md) lists the mutation controls.
+one property per mutation there.  All six stand on upstream `85ea0cc`.  The
+EVM driver found no disagreement, on the vectors, on generated signatures and
+mutations, on every KECCAK256 input, on the ABI decoder model, or on gas.
+[evm.md](findings/evm.md) lists what it holds; [sweeps.md](findings/sweeps.md)
+lists the mutation controls.
 
 ## Not covered
 
-- Key generation over all `2^32` leaves in Lean; the proofs' bridge states
-  equality, and its pieces (`keys`, `wotsPk`, `merkle`, `treeNode`, `climb`)
-  are held to the Python oracle.
+- Key generation in Lean above `b = 3`: `keygen` runs for `b` from 0 to 3,
+  and `slow-property` takes the levels of the key of `b = 10` from the oracle.
 - Signing at leaves whose `CACHED = 10` block does not start at 0 in Lean;
   the Python signer and the verifier are tested there.
 - `merkle` heights above 4.

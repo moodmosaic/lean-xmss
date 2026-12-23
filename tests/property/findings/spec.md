@@ -11,20 +11,28 @@ At 100 cases per property it also checks:
 - `th`, `treeNode`, `secrets`, `wotsSecrets`, `wotsPk`, `chain`, `digits`;
 - `merkle` at heights 0 to 4 on aligned forests, and `climb`;
 - key derivation (`keys`) at any 32-bit range and seed length 0 to 64;
+- `keygen` at `b` from 0 to 3 against `keygen_range(S, 0, 2^b - 1)`, with its
+  surrogates, its permutations and its hash calls, and `sign` with that key
+  at one of its leaves against `xmss.sign`, byte for byte;
 - the randomizer search from any start and 0 to 20 attempts, including the
   wrap at `2^160 - 5` with a message whose digest at `R = 0` is a codeword;
 - the three vectors of `formal/Tests/Spec.lean`, every mutation field, and
   wrong lengths of a key, message and signature;
 - `wotsPkFromSig` on exact and arbitrary value strings;
-- that `sign` refuses a wrong message length or leaf index before hashing;
+- that `sign` refuses a wrong message length, or a leaf index from `2^b` on,
+  before hashing, for every `b`;
 - the permutation calls of each function against `scripts/scheme.py`.
 
 All of these agree on every valid domain.  Four edges of the Python reference
 and two gaps of the consistency check do not.
 
+The six findings were first recorded against upstream `82b7ec6`.  Each was
+checked again on `85ea0cc`, 21 commits later: none is fixed, and the line
+numbers below are those of `85ea0cc`.
+
 ## 1. `evm/xmss.py`: argument checks are `assert`s, removed by `python3 -O`
 
-`evm/xmss.py` validates `keygen_range` (line 173) and `sign` (line 188) with
+`evm/xmss.py` validates `keygen_range` (line 175) and `sign` (line 190) with
 `assert`.  Python removes `assert` under `-O`:
 
 ```sh
@@ -55,10 +63,10 @@ exercise the invalid arguments under `-O`.
 
 ## 2. `wots_pk_from_sig` on more than `V` chain values raises `IndexError`
 
-The specification's `wotsPkFromSig` (line 134 of
+The specification's `wotsPkFromSig` (line 145 of
 `formal/Scheme/Spec.lean`) chunks `values` and hashes every chunk, using
 `x.getD i 0` (digit 0) past the `V = 80` digits.  The Python reference
-`wots_pk_from_sig` (line 139 of `evm/xmss.py`) iterates
+`wots_pk_from_sig` (line 136 of `evm/xmss.py`) iterates
 `enumerate(values)` and indexes `x[i]`, so a longer value string raises
 `IndexError list index out of range`.
 
@@ -70,11 +78,11 @@ Property: `a longer value string in wotsPkFromSig agrees`, in
 
 ## 3. `chunks(x, 0)`: the specification returns one chunk, Python raises
 
-`formal/Scheme/Spec.lean` line 83 defines `chunks` as `x.toChunks size`.  Lean's
-`List.toChunks` with size 0 returns `[x]`.  `evm/xmss.py` line 100 defines
-`range(0, len(x), 0)`, which raises `ValueError: range() arg 3 must not be
-zero`.  Both are total at the scheme's `size = N = 20`; the helper differs at
-zero.
+`formal/Scheme/Spec.lean` line 92 defines `chunks` as `x.toChunks size`.
+Lean's `List.toChunks` with size 0 returns `[x]`.  `evm/xmss.py` line 101
+defines `range(0, len(x), 0)`, which raises `ValueError: range() arg 3 must
+not be zero`.  Both are total at the scheme's `size = N = 20`; the helper
+differs at zero.
 
 Property: `chunks with size zero agrees`, in `Property/Spec.lean`, findings
 group.
@@ -83,7 +91,7 @@ group.
 
 `be width x` writes `x` modulo `256^width`, so `adrs 256 0 0 0` and
 `adrs 0 (2^32) 0 0` return 22 bytes in the specification.  `evm/xmss.py`'s
-`adrs` (line 85) builds each field with `bytes([typ])` and `be32`, so it raises
+`adrs` (line 86) builds each field with `bytes([typ])` and `be32`, so it raises
 `ValueError` or `OverflowError` on the same values.  The scheme always passes
 fields in range; this is a public helper boundary.
 
@@ -109,12 +117,17 @@ vectors.  A check that hashes the keys of one seed at range `0..=1023` and
 compares them with the vector would close it; pinning the three constants
 to `scheme.py` closes it directly.
 
+`spec-property` sees each of the three: its parameters property compares
+`TAG`, `KEYS` and `SURROGATE` of `xmss.py` with those of the specification,
+and its key generation property compares the keys they derive.
+
 Property: the findings group of `Property/Gate.lean`, one property per
 mutation.
 
 ## 6. `scripts/check.py` does not check the README figures
 
-Changing `905 B` to `906 B` in `README.md` leaves `scripts/check.py` passing.
+Changing the runtime figure of `README.md`, `780 B`, to `781 B` leaves
+`scripts/check.py` passing.  At `82b7ec6` the figure was `905 B`.
 The commit that added a README check was superseded by the Geas rewrite; the
 script now checks the runtime length and codehash in the wrapper and bytecode,
 but not the prose figures.
@@ -135,5 +148,6 @@ No disagreement was found between the specification and `evm/xmss.py` on:
 - the verifier on the repository vectors, random mutations, digit sums off by
   one and a root one bit away;
 - the permutation costs of verification (126 permutations, 114 Keccak-256
-  calls), key generation (266 * 2^32), signing fixed cost (272,556) and the
-  search bound (9,627,535).
+  calls), key generation (266 * 2^32, and `266 * 2^b + 2 * (32 - b)` run for
+  `b` from 0 to 3), signing fixed cost (272,556) and the search bound
+  (9,627,535).

@@ -6,9 +6,9 @@ The drivers are checked to bite, not only to pass.
 
 `oracle/gate.py` applies one change at a time to a scratch copy of
 `formal/`, `scripts/`, `evm/` and `README.md` and runs `scripts/check.py`.
-Ten mutations that the script claims to catch are caught at 100 cases; the
-four not caught are the findings of `gate.md`, kept in a group that must fail
-so a future fix turns that group red until the property is moved.
+Sixteen mutations that the script claims to catch are caught at 100 cases;
+the four not caught are the findings of `gate.md`, kept in a group that must
+fail so a future fix turns that group red until the property is moved.
 
 ## Boundary probes
 
