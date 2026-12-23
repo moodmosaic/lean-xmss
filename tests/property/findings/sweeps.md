@@ -499,6 +499,52 @@ amount forwards.
   the call uses 21852 gas, and the bound is 19847
 ```
 
+## Seeded faults for the forks
+
+```sh
+HEDGEHOG_ONLY='forwards the bound,every fork,before Shanghai' \
+  LEANXMSS_SEED=52 lake exe evm-property 100
+```
+
+The verifier is assembled for Cancun and begins with an MCOPY of no bytes,
+which Shanghai has not:
+
+```
+#pragma target "cancun"
+    push 0
+    push 0
+    push 0
+    mcopy
+    callvalue                               ; [bad]
+```
+
+```
+✗ the frame is the same at every fork from Shanghai on failed after 1 test
+  and 7 shrinks.
+
+  forAll ("direct", 0)
+  forAll EvmProperty.GasLimit.ample
+  15000000 gas, and the direct call uses 19755
+  at shanghai the frame differs in status: halt and ok
+```
+
+The property of the forwarded gas fails too, at Shanghai, and so does the
+third: this verifier begins with PUSH0.
+
+The verifier is assembled for Paris, `#pragma target "paris"`: PUSH1 0 where
+it has PUSH0, 799 bytes.
+
+```
+✗ before Shanghai the verifier and its constructor stop at PUSH0 failed after
+  1 test and 0 shrinks.
+
+  lhs: some 96
+  rhs: some 95
+```
+
+The other two properties pass: that verifier answers the same at every fork
+from Shanghai on.
+
 ## Seeded faults in the hashes and the bytecode
 
 Earlier rounds of this workspace seeded one-line faults in the Lean and
