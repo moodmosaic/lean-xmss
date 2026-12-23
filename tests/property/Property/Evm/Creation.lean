@@ -2,7 +2,7 @@ import Property.Evm.Call
 import Hedgehog
 
 /-!
-# The creation of the verifier
+# The creation of the verifier and the check of its code hash
 
 `evm/bytecode/leanxmss_initcode.hex` is an 18-byte constructor and then the
 runtime.  `evm/src/LeanXmss.sol` holds the Keccak-256 of the runtime as
@@ -27,6 +27,10 @@ open leanXMSS leanXMSS.Spec
 /-- The Keccak-256 of `formal/`, run over Keccak-f[1600]. -/
 def keccak (bytes : List UInt8) : List UInt8 := run (keccak256 bytes)
 
+/-- The four bytes that select a function or an error of this signature. -/
+def selectorOf (signature : String) : List UInt8 :=
+  (keccak signature.toUTF8.toList).take 4
+
 /-- The gas of the constructor with no value, and of its revert on value. -/
 def constructorGas : Nat := 182
 
@@ -36,10 +40,13 @@ def valueRevertGas : Nat := 20
 def depositGas : Nat := 200
 
 /-- The accounts of `oracle/frames.py`: the sender of a creation
-transaction, and the factory that runs CREATE and CREATE2. -/
+transaction, the factory that runs CREATE and CREATE2, and the verifier. -/
 def senderAddress : List UInt8 := List.replicate 20 0xca
 
 def factoryAddress : List UInt8 := List.replicate 20 0xfa
+
+def verifierAddress : List UInt8 :=
+  (List.replicate 10 [0xc0, 0xde]).flatten
 
 /-- The address of a creation by an account at a nonce below 128: the last 20
 bytes of the Keccak-256 of the RLP list of the two. -/
@@ -90,6 +97,11 @@ def Deployment.load (oracle : Oracle) : IO Deployment := do
 runtime. -/
 def Deployment.creationGas (d : Deployment) : Nat :=
   constructorGas + depositGas * d.runtime.length
+
+/-- The forks that know the delegation of EIP-7702, and that the compiler of
+`evm/foundry.toml` writes for. -/
+def Deployment.fromPrague (d : Deployment) : List String :=
+  d.forks.dropWhile (· != "prague")
 
 /-- The files of the tree agree before anything runs: the creation bytecode
 ends with the runtime, and the library holds the runtime's Keccak-256. -/
@@ -314,5 +326,149 @@ def creationLeavesRuntime (v : Verifier) (d : Deployment) : Property IO :=
             made.returned === word 0
         made.balance === 0
         made.touched === "-"
+
+/-! ### The check of the code hash -/
+
+/-- What an address holds when the library is asked about it. -/
+inductive Held where
+  | runtime
+  /-- The runtime with one bit changed. -/
+  | flipped (pos bit : Nat)
+  | longer (front : Bool) (bytes : List UInt8)
+  | shorter (front : Bool) (count : Nat)
+  | initcode
+  | other (code : List UInt8)
+  /-- An account of nonce 1 and no code. -/
+  | noCode
+  /-- An account of some balance and nothing else. -/
+  | funded
+  /-- An account of nothing, and no account. -/
+  | empty
+  | absent
+  /-- An account that EIP-7702 delegates to the verifier. -/
+  | delegated
+  deriving Repr
+
+def genHeld : Gen Held :=
+  Gen.frequency [
+    (4, pure .runtime),
+    (6, do
+      let pos ← Gen.nat (.constant 0 779)
+      .flipped pos <$> Gen.nat (.constant 0 7)),
+    (2, .longer <$> Gen.bool <*> genBytes (.linear 1 8)),
+    (2, .shorter <$> Gen.bool <*> Gen.nat (.linear 1 8)),
+    (1, pure .initcode),
+    (1, .other <$> genBytes (.linear 1 64)),
+    (1, Gen.element [.noCode, .funded, .empty, .absent]),
+    (2, pure .delegated)]
+
+/-- The account and the code that the oracle installs. -/
+def Held.install (d : Deployment) : Held → String × List UInt8
+  | .runtime => ("code", d.runtime)
+  | .flipped pos bit => ("code", flipBit d.runtime pos bit)
+  | .longer front bytes =>
+    ("code", if front then bytes ++ d.runtime else d.runtime ++ bytes)
+  | .shorter front count =>
+    ("code", if front then d.runtime.drop count
+      else d.runtime.take (d.runtime.length - count))
+  | .initcode => ("code", d.initcode)
+  | .other code => ("code", code)
+  | .noCode => ("code", [])
+  | .funded => ("funded", [])
+  | .empty => ("empty", [])
+  | .absent => ("absent", [])
+  | .delegated => ("delegated", [])
+
+/-- What EXTCODEHASH gives for the account: zero for none and for an empty
+one, else the Keccak-256 of its code, which under a delegation is the 23
+bytes of the designator. -/
+def Held.hash (d : Deployment) (held : Held) : List UInt8 :=
+  match held with
+  | .empty | .absent => word 0
+  | .delegated => keccak ([0xef, 0x01, 0x00] ++ verifierAddress)
+  | _ => keccak (held.install d).2
+
+/-- `LeanXmss.isValidVerifier` and `requireValidVerifier` on any account,
+compiled by forge behind `oracle/Wrapper.sol` and run in the execution specs.
+
+The first is true for an account whose code is the runtime and for no other:
+not for the runtime with a bit changed or a byte added or cut, the creation
+bytecode, an account with no code, no account, or an account that delegates
+to the verifier, though a call of that one runs the verifier.  The second
+returns the address, or reverts with `InvalidVerifierCodehash` of the
+address, the hash that EXTCODEHASH gave and the one expected. -/
+def codeHashChecked (v : Verifier) (d : Deployment) : Property IO :=
+  propertyM do
+    let oracle := v.oracle
+    let fork ← forAll (Gen.element d.fromPrague)
+    let address ← forAllWith hex (genBytesN 20)
+    let held ← forAll genHeld
+    pure do
+      let (account, code) := held.install d
+      let valid := account = "code" && code == d.runtime
+      let actual := held.hash d
+      match held with
+      | .runtime => label "the runtime"
+      | .flipped .. => label "the runtime with one bit changed"
+      | .longer .. => label "the runtime with bytes added"
+      | .shorter .. => label "the runtime cut"
+      | .initcode => label "the creation bytecode"
+      | .other _ => label "other code"
+      | .noCode | .funded | .empty | .absent => label "no code or no account"
+      | .delegated => label "a delegation to the verifier"
+      cover 5 "the address holds the runtime" valid
+      let about := [hex address, account, hex code]
+      gives "EXTCODEHASH"
+        (← oracle.askBytes (["hashof", fork] ++ about)) actual
+      let ask (signature : String) : TestT IO (String × List UInt8) := do
+        let calldata := selectorOf signature ++ be 12 0 ++ address
+        let answer ← oracle.ask (["wrapper", fork, hex calldata] ++ about)
+        match answer.splitOn "\t" with
+        | [status, output] =>
+          match unhex? output with
+          | some output => pure (status, output)
+          | none => failWith s!"the oracle answered {answer.take 200}"
+        | _ => failWith s!"the oracle answered {answer.take 200}"
+      let (status, output) ← ask "isValid(address)"
+      status === "ok"
+      gives "isValidVerifier" output (word (if valid then 1 else 0))
+      let (status, output) ← ask "requireValid(address)"
+      if valid then
+        status === "ok"
+        gives "requireValidVerifier" output (be 12 0 ++ address)
+      else
+        status === "revert"
+        gives "the revert data" output
+          (selectorOf "InvalidVerifierCodehash(address,bytes32,bytes32)" ++
+            be 12 0 ++ address ++ actual ++ d.codehash)
+
+/-- A call of an account that EIP-7702 delegates to the verifier runs the
+verifier: the answer, the gas and every KECCAK256 input of a direct call,
+through each call kind, and nothing changes.  The library does not take such
+an account for the verifier (`codeHashChecked`). -/
+def delegationRunsVerifier (v : Verifier) (d : Deployment) : Property IO :=
+  propertyM do
+    let oracle := v.oracle
+    let fork ← forAll (Gen.element d.fromPrague)
+    let key ← forAll genKey
+    let m ← forAllWith hex genMessage
+    let change ← forAll genChange
+    let kind ← forAll
+      (Gen.element ["call", "staticcall", "delegatecall", "callcode"])
+    let limit ← forAll genKindLimit
+    pure do
+      let (t, _) ← materialize oracle key m change
+      let calldata := encodeCanonical v.selector t
+      let direct ← callVerifier oracle calldata
+      let gas := limit.of direct.gas
+      annotate s!"{gas} gas, and the direct call uses {direct.gas}"
+      label kind
+      let frame ← askFrame oracle ["at", fork, "delegated", kind,
+        hex calldata, toString gas, "0"]
+      limitedAs direct gas frame
+      frame.flag === some (if frame.result.status = "ok" then 1 else 0)
+      frame.returned === frame.result.output
+      frame.changedNothing
+      cover 5 "the frame answers true" (frame.result.output = word 1)
 
 end EvmProperty

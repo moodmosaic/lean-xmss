@@ -406,6 +406,48 @@ The library holds another hash: one digit of `RUNTIME_CODEHASH` changed.
 The property of the creations fails with it, at `the code hash`, and so does
 `scripts/check.py`.
 
+## Seeded faults for the library
+
+```sh
+HEDGEHOG_ONLY='runtime alone,delegates' LEANXMSS_SEED=51 \
+  lake exe evm-property 100
+```
+
+The library takes any code of 780 bytes:
+`return verifier.code.length == 780;`.
+
+```
+✗ the library takes the runtime alone for the verifier failed after 2 tests
+  and 2 shrinks.
+
+  forAll "prague"
+  forAll EvmProperty.Held.flipped 205 5
+  isValidVerifier: the execution specs give 0000...0001, and 0000...0000 is
+  expected
+```
+
+The error gives the expected hash before the actual one:
+`revert InvalidVerifierCodehash(verifier, RUNTIME_CODEHASH, actual);`.
+
+```
+✗ the library takes the runtime alone for the verifier failed after 1 test
+  and 1 shrink.
+
+  forAll "prague"
+  forAll EvmProperty.Held.noCode
+  the revert data: the execution specs give 66c2bb14...d3ac6a26...c5d24601...,
+  and 66c2bb14...c5d24601...d3ac6a26... is expected
+```
+
+`make -C evm test` (38 tests) and `scripts/check.py` pass on each of the two.
+With the changed digit of `RUNTIME_CODEHASH` of the section above, the
+property fails at `isValidVerifier` of the runtime.
+
+The property of the delegation was run against the two bytecode faults of
+"Seeded faults for the gas and the kind of a call".  Under the switch in
+storage it fails with `the call changed: slots`, and under the guard on the
+gas with `the verifier ran GAS`.
+
 ## Seeded faults in the hashes and the bytecode
 
 Earlier rounds of this workspace seeded one-line faults in the Lean and

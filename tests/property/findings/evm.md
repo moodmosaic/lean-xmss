@@ -129,6 +129,39 @@ with no output for 20 gas, and that both keep the state and the substate.
 The creation of a transaction is run as its message (`process_create_message`
 at depth 0).  The intrinsic gas of the transaction is not counted.
 
+## The library
+
+`LeanXmss.isValidVerifier` and `requireValidVerifier` are internal, so
+`oracle/Wrapper.sol` puts them behind two external functions.  The oracle
+compiles it with `forge build`, beside a copy of `evm/src` and with the
+settings of `evm/foundry.toml`, and runs the deployed code in EELS at Prague
+and after, about an account at a drawn address.  EXTCODEHASH of the same
+account is read by a frame of its own and held to the Keccak-256 of
+`formal/`.
+
+- `isValidVerifier` is true for an account whose code is the runtime, and
+  false for the runtime with one bit changed, any of its 6,240, for the
+  runtime with up to 8 bytes added or cut at either end, the creation
+  bytecode, other code, an account of no code, an account of some balance
+  alone, an empty account and no account.
+- `requireValidVerifier` returns the address for the first.  For the others
+  it reverts with `InvalidVerifierCodehash` of the address, the hash that
+  EXTCODEHASH gives and `RUNTIME_CODEHASH`, in that order.
+- EXTCODEHASH is zero for no account and for an empty one, and the hash of no
+  bytes for an account of some nonce or balance.
+- An account that EIP-7702 delegates to the verifier has the hash of the 23
+  bytes of its designator, so the library refuses it.  A call of that account
+  runs the verifier, through each call kind: the answer, the gas and every
+  KECCAK256 input of a direct call, with any gas, and nothing changes.  The
+  library says of itself that it takes an address that holds the exact
+  runtime, and such an account does not.
+
+`test_library_helpers` of `evm/test/LeanXmss.t.sol` asks the library about
+the verifier, the test contract and address zero, and reads the selector of
+the error.  A library that takes any code of 780 bytes, and one that gives
+the two hashes of the error in the other order, pass `make -C evm test` and
+`scripts/check.py`.  Both fail here ([sweeps.md](sweeps.md)).
+
 ## Gas
 
 The verifier's callee gas in EELS fits the exact linear model
@@ -148,7 +181,6 @@ return data, in any call kind, and not an answer of `false`.
 
 ## Not covered
 
-- The Solidity wrapper, which `forge test` checks.
 - Glamsterdam gas changes (see `README.md` on EIP-8038), and the rules of a
   fork other than Prague.
 - A whole transaction: its intrinsic gas, the floor of EIP-7623 and the cap
