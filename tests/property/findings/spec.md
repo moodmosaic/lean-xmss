@@ -111,6 +111,18 @@ against `formal/Scheme/Spec.lean`, but not `TAG`, `KEYS` or `SURROGATE` of
 - `KEYS = 9` to `KEYS = 10`;
 - `SURROGATE = 8` to `SURROGATE = 7`.
 
+So do two more, tried on `85ea0cc`, and with them the self-test
+`python3 evm/xmss.py` passes too:
+
+- `WOTS_PRF = 5` to `WOTS_PRF = 6`, the address type of the one-time
+  secrets;
+- `keccak256(prf + P + FRAME + m + be32(e))` to
+  `keccak256(P + prf + FRAME + m + be32(e))`, the input of `R0` in `sign`.
+
+The five have one cause.  The checks of the repository hold `verify` to a
+vector and nothing to what only the signer computes: there is no vector of
+`keygen_range` or of `sign`.
+
 The Python signer then derives a different `P || SK.prf` (or different
 surrogates and paths) from the specification and the vectors, and no check
 compares the signer's key generation with `formal/Tests/Spec.lean`'s key
@@ -118,9 +130,10 @@ vectors.  A check that hashes the keys of one seed at range `0..=1023` and
 compares them with the vector would close it; pinning the three constants
 to `scheme.py` closes it directly.
 
-`spec-property` sees each of the three: its parameters property compares
-`TAG`, `KEYS` and `SURROGATE` of `xmss.py` with those of the specification,
-and its key generation property compares the keys they derive.
+`spec-property` sees each of the five.  Its parameters property compares the
+tag and the address types of `xmss.py` with those of the specification, its
+key properties compare the keys they derive, and the signature of a pruned
+key is held to `xmss.sign`, which alone sees the input of `R0`.
 
 Property: the findings group of `Property/Gate.lean`, one property per
 mutation.

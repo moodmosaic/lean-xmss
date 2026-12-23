@@ -121,6 +121,12 @@ REPLACEMENTS = {
         "SURROGATE address type in xmss.py": (
             "evm/xmss.py", re.escape(ADDRESS_TYPES + "8, 9"),
             ADDRESS_TYPES + "7, 9"),
+        "WOTS_PRF address type in xmss.py": (
+            "evm/xmss.py", re.escape(ADDRESS_TYPES + "8, 9"),
+            ADDRESS_TYPES.replace("5, ", "6, ") + "8, 9"),
+        "the input of R0 in xmss.py": (
+            "evm/xmss.py", re.escape("keccak256(prf + P + FRAME"),
+            "keccak256(P + prf + FRAME"),
         "runtime bytes in README": (
             "README.md", r"EVM runtime +\| [0-9,]+[0-9]", bump),
     },
