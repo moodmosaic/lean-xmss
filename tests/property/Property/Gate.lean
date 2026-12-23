@@ -25,6 +25,12 @@ def check (oracle : Oracle) : Property IO := propertyM do
     (← oracle.ask ["check"]) === "ok"
     (← oracle.ask ["pythonopt"]) === "ok"
 
+/-- Every change finds the text it changes.  A change that finds none is not
+made, and a property that must fail would then fail for that alone. -/
+def applies (oracle : Oracle) : Property IO := propertyM do
+  pure do
+    (← oracle.ask ["absent"]) === "-"
+
 def mutation (oracle : Oracle) (names : List String) : Property IO := propertyM do
   let name ← forAllWith id (Gen.element names)
   pure do
@@ -54,6 +60,7 @@ def main (args : List String) : IO UInt32 := do
     throw (IO.userError "the gate oracle gave no mutations")
   let ok ← checkGroup "gate" [
     ("scripts/check.py passes on this tree", (check oracle).withTests 1),
+    ("every change finds its text", (applies oracle).withTests 1),
     ("a changed parameter or checked file is caught",
       ((mutation oracle caught).withTests cases).withShrinkTries 20)] select
   let gapProps := gaps.map fun name =>

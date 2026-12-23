@@ -6,12 +6,16 @@
 #     replace <path> <old> <new> <count>
 #     flip <path> <position> <bit>    `caught` or `same`: scripts/check.py after flipping a bit.
 #     pythonopt                       `ok` or the error output of scripts/check.py under -O.
+#     mutationnames                   `<kind>:<name>` of each change below.
+#     mutate <name>                   `caught` or `same`, after that change.
+#     absent                          The changes that find no text, or `-`.
 #
 # The copy is made once, in a temporary directory, and every change is undone
 # after the check is run.
 
 import atexit
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,31 +32,65 @@ for name in ("formal", "scripts", "evm"):
 for name in ("README.md",):
     shutil.copy2(os.path.join(ROOT, name), os.path.join(COPY, name))
 
+
+def bump(match):
+    """The matched text with its last digit changed."""
+    text = match.group(0)
+    return text[:-1] + ("1" if text[-1] == "0" else "0")
+
+
+# A change is a path, a pattern and what replaces its first match.  The
+# patterns name what is changed and not its value, so a new bytecode or a new
+# figure needs no edit here.
+ADDRESS_TYPES = ("CHAIN, WOTS_PK, TREE, WOTS_PRF, SURROGATE, KEYS = "
+                 "0, 1, 2, 5, ")
 REPLACEMENTS = {
     "caught": {
-        "context in Spec": ("formal/Scheme/Spec.lean", '"leanXMSS:160-v1"', '"leanXMSS:160-v2"'),
-        "message length in xmss.py": ("evm/xmss.py", "MSG_LEN = 40", "MSG_LEN = 41"),
-        "N in scheme.py": ("scripts/scheme.py", "N = 20", "N = 21"),
-        "N in asm": ("evm/asm/main.eas", "#define N = 20", "#define N = 21"),
-        "FRAME_WORD in asm": ("evm/asm/main.eas", "2d7631", "2d7632"),
-        "PUBLIC_KEY_BYTES in wrapper": ("evm/src/LeanXmss.sol", "PUBLIC_KEY_BYTES = 40;",
-                                         "PUBLIC_KEY_BYTES = 41;"),
-        "RUNTIME_CODEHASH in wrapper": ("evm/src/LeanXmss.sol", "RUNTIME_CODEHASH = 0x692c",
-                                         "RUNTIME_CODEHASH = 0x693c"),
-        "bytecode": ("evm/bytecode/leanxmss.hex", "3461038557", "3461038558"),
-        "StatementsCheck.lean": ("formal/StatementsCheck.lean", "1142461300736", "1142461300737"),
-        "verify in xmss.py": ("evm/xmss.py", "def verify(pk, m, sig):\n    if len(pk)",
-                              "def verify(pk, m, sig):\n    return False\n    if len(pk)"),
+        "context in Spec": ("formal/Scheme/Spec.lean", r'"leanXMSS:160-v1"',
+                            '"leanXMSS:160-v2"'),
+        "message length in xmss.py": ("evm/xmss.py", r"MSG_LEN = 40",
+                                      "MSG_LEN = 41"),
+        "N in scheme.py": ("scripts/scheme.py", r"N = 20", "N = 21"),
+        "N in asm": ("evm/asm/main.eas", r"#define N = 20", "#define N = 21"),
+        "FRAME_WORD in asm": ("evm/asm/main.eas", r"2d7631", "2d7632"),
+        "PUBLIC_KEY_BYTES in wrapper": (
+            "evm/src/LeanXmss.sol", r"PUBLIC_KEY_BYTES = 40;",
+            "PUBLIC_KEY_BYTES = 41;"),
+        "RUNTIME_CODEHASH in wrapper": (
+            "evm/src/LeanXmss.sol", r"RUNTIME_CODEHASH = 0x[0-9a-f]", bump),
+        "bytecode": ("evm/bytecode/leanxmss.hex", r"^[0-9a-f]{2}", bump),
+        "initcode": ("evm/bytecode/leanxmss_initcode.hex", r"^[0-9a-f]{2}",
+                     bump),
+        "StatementsCheck.lean": ("formal/StatementsCheck.lean",
+                                 r"\(266 \* 2 \^", "(267 * 2 ^"),
+        "verify in xmss.py": (
+            "evm/xmss.py", r"def verify\(pk, m, sig\):\n    if len\(pk\)",
+            "def verify(pk, m, sig):\n    return False\n    if len(pk)"),
+        "theorem names in comparator.json": (
+            "formal/comparator.json", r'"leanXMSS\.correctness"',
+            '"leanXMSS.correctnesses"'),
+        "headline theorem in AxiomsCheck.lean": (
+            "formal/AxiomsCheck.lean", r"#print axioms leanXMSS\.signingCost",
+            "#print axioms leanXMSS.signingCosts"),
+        "theorem in Challenge.lean": (
+            "formal/Challenge.lean", r"^theorem correctness\b",
+            "theorem correctnesses"),
+        "skipKernelTC in lakefile.toml": (
+            "formal/lakefile.toml", r"\A", "# skipKernelTC\n"),
+        "skipKernelTC in a Lean file": (
+            "formal/Scheme/Keccak.lean", r"\Z", "\n-- skipKernelTC\n"),
     },
     "gap": {
-        "TAG in xmss.py": ("evm/xmss.py", 'TAG = b"leanXMSS"', 'TAG = b"leanXmsS"'),
-        "KEYS address type in xmss.py": ("evm/xmss.py",
-            "CHAIN, WOTS_PK, TREE, WOTS_PRF, SURROGATE, KEYS = 0, 1, 2, 5, 8, 9",
-            "CHAIN, WOTS_PK, TREE, WOTS_PRF, SURROGATE, KEYS = 0, 1, 2, 5, 8, 10"),
-        "SURROGATE address type in xmss.py": ("evm/xmss.py",
-            "CHAIN, WOTS_PK, TREE, WOTS_PRF, SURROGATE, KEYS = 0, 1, 2, 5, 8, 9",
-            "CHAIN, WOTS_PK, TREE, WOTS_PRF, SURROGATE, KEYS = 0, 1, 2, 5, 7, 9"),
-        "runtime bytes in README": ("README.md", "905 B", "906 B"),
+        "TAG in xmss.py": ("evm/xmss.py", r'TAG = b"leanXMSS"',
+                           'TAG = b"leanXmsS"'),
+        "KEYS address type in xmss.py": (
+            "evm/xmss.py", re.escape(ADDRESS_TYPES + "8, 9"),
+            ADDRESS_TYPES + "8, 10"),
+        "SURROGATE address type in xmss.py": (
+            "evm/xmss.py", re.escape(ADDRESS_TYPES + "8, 9"),
+            ADDRESS_TYPES + "7, 9"),
+        "runtime bytes in README": (
+            "README.md", r"EVM runtime +\| [0-9,]+[0-9]", bump),
     },
 }
 
@@ -66,13 +104,20 @@ def run_check(extra=None):
     return "caught " + " ".join(out.splitlines()[:2])
 
 
-def mutate_replace(path, old, new):
-    path = os.path.join(COPY, path)
-    data = open(path, "rb").read()
-    if old.encode() not in data:
+def change_of(path, pattern, new):
+    """The bytes of a file and those with the first match replaced, or none."""
+    data = open(os.path.join(COPY, path), "rb").read()
+    text = data.decode()
+    out, count = re.subn(pattern, new, text, count=1, flags=re.M)
+    return data, (out.encode() if count and out != text else None)
+
+
+def mutate_replace(path, pattern, new):
+    data, out = change_of(path, pattern, new)
+    if out is None:
         return "error text absent"
-    changed = data.replace(old.encode(), new.encode(), 1)
-    open(path, "wb").write(changed)
+    path = os.path.join(COPY, path)
+    open(path, "wb").write(out)
     try:
         return "same" if run_check() == "ok" else "caught"
     finally:
@@ -95,6 +140,12 @@ def answer(words):
             return run_check(["-O"])
         case ["mutationnames"]:
             return "\t".join(f"{kind}:{name}" for kind, items in REPLACEMENTS.items() for name in items)
+        case ["absent"]:
+            # The changes whose pattern this tree no longer holds.
+            names = [name for items in REPLACEMENTS.values()
+                     for name, change in items.items()
+                     if change_of(*change)[1] is None]
+            return ", ".join(names) or "-"
         case ["mutate", name]:
             for kind, items in REPLACEMENTS.items():
                 if name in items:
