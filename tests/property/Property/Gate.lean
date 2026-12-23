@@ -48,6 +48,7 @@ open GateProperty in
 def main (args : List String) : IO UInt32 := do
   let cases := casesOf args
   let select ← Selection.fromEnv
+  let seed ← seedNumber
   let oracle ← Oracle.start "gate"
   let names := (← oracle.askIO ["mutationnames"]).splitOn "\t" |>.filter (· ≠ "")
   let pairs := names.filterMap fun word =>
@@ -58,12 +59,13 @@ def main (args : List String) : IO UInt32 := do
   let gaps := (pairs.filter (·.1 == "gap")).map (·.2)
   if caught.isEmpty || gaps.isEmpty then
     throw (IO.userError "the gate oracle gave no mutations")
-  let ok ← checkGroup "gate" [
+  let ok ← checkSeeded seed "gate" [
     ("scripts/check.py passes on this tree", (check oracle).withTests 1),
     ("every change finds its text", (applies oracle).withTests 1),
     ("a changed parameter or checked file is caught",
       ((mutation oracle caught).withTests cases).withShrinkTries 20)] select
   let gapProps := gaps.map fun name =>
     (s!"the check catches a change of {name}", (unchecked oracle name).withTests 1)
-  let found ← checkGroup "gate, findings" gapProps select (mustFail := true)
+  let found ← checkSeeded seed "gate, findings" gapProps select
+    (mustFail := true)
   pure (if ok && found then 0 else 1)

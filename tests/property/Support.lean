@@ -1,3 +1,4 @@
+import Support.Check
 import Support.Gen
 import Support.Oracle
 import Support.Run

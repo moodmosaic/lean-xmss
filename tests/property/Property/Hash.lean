@@ -188,9 +188,10 @@ open HashProperty in
 def main (args : List String) : IO UInt32 := do
   let cases := casesOf args
   let select ← Selection.fromEnv
+  let seed ← seedNumber
   let oracle ← Oracle.start "hash"
   let long := 300
-  let ok ← checkGroup "hash" [
+  let ok ← checkSeeded seed "hash" [
     ("Keccak-256 at every length", ((keccak256 oracle).withTests cases).withCoverFrom long),
     ("SHAKE256 at every pair of lengths", ((shake256 oracle).withTests cases).withCoverFrom long),
     ("Keccak-f[1600] on any state", (keccakF oracle).withTests cases),

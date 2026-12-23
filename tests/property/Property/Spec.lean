@@ -624,9 +624,10 @@ open SpecProperty in
 def main (args : List String) : IO UInt32 := do
   let cases := casesOf args
   let select ← Selection.fromEnv
+  let seed ← seedNumber
   let oracle ← Oracle.start "spec"
   let long := 300
-  let ok ← checkGroup "spec" [
+  let ok ← checkSeeded seed "spec" [
     ("the parameters and the frame", (parameters oracle).withTests 1),
     ("be writes the number modulo its width", ((bigEndian oracle).withTests cases).withCoverFrom long),
     ("toNat reads bytes back", (readsBack.withTests cases).lift),
@@ -647,7 +648,7 @@ def main (args : List String) : IO UInt32 := do
     ("a one-time key from a signature whose digits sum to T", (wotsFromSigSum oracle).withTests (max 5 (cases / 10))),
     ("sign refuses a bad length or index before hashing", (signRefusesBeforeHashing.withTests cases).lift),
     ("the cost model of the scheme", (costs oracle).withTests 1)] select
-  let found ← checkGroup "spec, findings" [
+  let found ← checkSeeded seed "spec, findings" [
     ("the Python signer refuses a bad length by raising",
       ((signNaiveAgreesOnBadLength oracle).withTests (max 2 (cases / 25))).withShrinkTries 20),
     ("a longer value string in wotsPkFromSig agrees",

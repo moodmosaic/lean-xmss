@@ -330,6 +330,7 @@ open EvmProperty in
 def main (args : List String) : IO UInt32 := do
   let cases := casesOf args
   let select ← Selection.fromEnv
+  let seed ← seedNumber
   let oracle ← Oracle.start "evm"
   let some selector := unhex? (← oracle.askIO ["selector"])
     | throw (IO.userError "the oracle gave no selector")
@@ -338,7 +339,7 @@ def main (args : List String) : IO UInt32 := do
   let mode ← Mode.fromEnv
   let long := 300
   let quarter := max 25 (cases / 4)
-  let ok ← checkGroup "evm" [
+  let ok ← checkSeeded seed "evm" [
     ("the Foundry and Lean vectors, hash by hash",
       (checkVectors v).withTests 1),
     ("the verifier answers as the specification, hash by hash",

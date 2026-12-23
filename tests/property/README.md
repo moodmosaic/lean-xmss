@@ -60,6 +60,7 @@ needs the pinned geas binary from `make build` (or Go to install it).
 | `HEDGEHOG_SHRINK_TRIES` | the shrinks a failing property may try, 0 for none |
 | `MADHOUSE=1` | run the EVM scenario as random sequences |
 | `LEANXMSS_ORACLE_PYTHON` | the interpreter for the oracle processes |
+| `LEANXMSS_SEED` | the number a run draws its cases from, as its first line prints it |
 
 A report gives the share of each kind of case.  Minimums are asked from 300
 cases (100 sequences of the scenario); a shorter run says from which count
