@@ -107,8 +107,9 @@ open SlowProperty in
 def main (args : List String) : IO UInt32 := do
   let cases := casesOf args
   let select ← Selection.fromEnv
+  let seed ← seedNumber
   let oracle ← Oracle.start "spec"
-  let ok ← checkGroup "slow" [
+  let ok ← checkSeeded seed "slow" [
     ("a whole signature of the pruned key at three leaves", (lowKeySigns oracle).withTests cases)]
     select
   pure (if ok then 0 else 1)
