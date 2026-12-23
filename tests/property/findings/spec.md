@@ -28,7 +28,8 @@ and two gaps of the consistency check do not.
 
 The six findings were first recorded against upstream `82b7ec6`.  Each was
 checked again on `85ea0cc`, 21 commits later: none is fixed, and the line
-numbers below are those of `85ea0cc`.
+numbers below are those of `85ea0cc`.  A seventh, a stale figure of
+`evm/README.md`, is in `gate.md`.
 
 ## 1. `evm/xmss.py`: argument checks are `assert`s, removed by `python3 -O`
 

@@ -2,7 +2,8 @@
 
 `gate-property` runs `python3 scripts/check.py` on this tree, with and without
 `-O`, and then on a copy of `formal/`, `scripts/`, `evm/` and `README.md` with
-one change (`oracle/gate.py`).
+one change (`oracle/gate.py`).  It also holds the four lengths that the
+READMEs give of the bytecode to the files.
 
 Sixteen changes that `scripts/check.py` claims to catch are caught:
 
@@ -40,3 +41,28 @@ bytecode.  The property `every change finds its text` fails when a pattern
 matches nothing.  Before it, four changes found no text after the runtime went
 from 905 to 780 bytes, and the README one, which is in the group that must
 fail, failed for that alone.
+
+## 7. `evm/README.md` gives the creation bytecode as 923 bytes; it is 798
+
+`scripts/check.py` reads no README, and on upstream `85ea0cc` one figure is
+stale.  Line 23 of `evm/README.md` says of `bytecode/leanxmss_initcode.hex`:
+
+    Creation bytecode (`923` bytes = constructor + runtime, ...
+
+```sh
+python3 -c 'print(len(bytes.fromhex(
+  open("evm/bytecode/leanxmss_initcode.hex").read())))'
+```
+
+prints 798, the 18 bytes of the constructor and the 780 of the runtime.  923
+was the length with the 905-byte runtime.  Commit `0dae538` (#78) made the
+runtime 780 bytes and changed line 22 of that file and the two figures of the
+top `README.md`, which says 798; line 23 was left.
+
+Property: `the initcode length in evm/README.md is that of the file`, in
+`Property/Gate.lean`, findings group.  The other three figures are properties
+that must pass.
+
+```sh
+HEDGEHOG_ONLY='length in' lake exe gate-property 1
+```
