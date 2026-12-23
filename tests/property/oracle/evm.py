@@ -113,13 +113,29 @@ def model_abi(cd, value=0):
 
 
 def foundry_vectors():
+    """The vectors that the Foundry test accepts: the arguments of each
+    `check`, written in the call or returned by a function that the test
+    calls for them."""
     text = open(os.path.join(common.ROOT, "evm", "test", "LeanXmss.t.sol")).read()
+    given = 'hex"([0-9a-f]+)"'
+    returned = {}
+    for match in re.finditer(
+            r'function (\w+)\(\) internal pure returns \(bytes memory pk, '
+            r'bytes memory message, bytes memory sig\) \{\s*'
+            rf'pk = {given};\s*message = {given};\s*sig = {given};', text):
+        returned[match.group(1)] = match.groups()[1:]
     out = []
     for match in re.finditer(
-            r'check\("([^"]+)",\s*hex"([0-9a-f]+)",\s*hex"([0-9a-f]+)",\s*hex"([0-9a-f]+)"\)',
-            text, re.S):
-        label, pk, m, sig = match.groups()
-        out.append((label, bytes.fromhex(pk), bytes.fromhex(m), bytes.fromhex(sig)))
+            r'(?:= (\w+)\(\);\s*)?check\("([^"]+)",\s*'
+            rf'(?:{given},\s*{given},\s*{given}|pk, message, sig)\)', text):
+        function, label, *parts = match.groups()
+        if parts[0] is None:
+            parts = returned[function]
+        out.append((label, *map(bytes.fromhex, parts)))
+    calls = len(re.findall(r'\bcheck\("', text))
+    if len(out) != calls:
+        raise ValueError(f"the Foundry test checks {calls} vectors, "
+                         f"{len(out)} were read")
     return out
 
 
