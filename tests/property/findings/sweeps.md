@@ -126,6 +126,39 @@ with 41 in its length word, and the faulty verifier answers it.  The
 properties without state see this fault too: the decoder model by the same
 call, and the gas model at once, since the chain is 15 gas shorter.
 
+### A request the signer refuses
+
+Fault: `verify` of `evm/xmss.py` takes a message of any length.
+
+```python
+    if len(pk) != 2 * N or len(sig) != SIG:
+        return False
+```
+
+Both runs fail after 1 sequence, shrunk to the one command:
+
+```
+✗ what the keys have signed is what the three verifiers take failed after
+  1 test and 9 shrinks.
+
+  forAll [refused request 3 of key 0:0:15, leaf 0, message 00070e15...030a11]
+  executed refused request 3 of key 0:0:15, leaf 0, message 00070e15...030a11
+  === failed
+    lhs: some "true"
+    rhs: some "false"
+```
+
+Request 3 is of the message without its last byte.  `xmss.sign` refuses it by
+an `assert`; compiled as `python3 -O` compiles it, it signs the 39 bytes, and
+the faulty `verify` accepts what it signed.  `spec-property 100` and the
+properties of `evm-property` without state pass with this fault: none gives
+`xmss.verify` a message of another length with a signature made for it.
+
+Of the six requests the signer without its `assert`s signs five: the leaf
+after the last of the key, leaf `2^32 - 1`, and the message one byte short,
+one byte long and empty.  Leaf `2^32` does not fit the four bytes of the
+index and raises `OverflowError`.
+
 ## Seeded faults in the hashes and the bytecode
 
 Earlier rounds of this workspace seeded one-line faults in the Lean and

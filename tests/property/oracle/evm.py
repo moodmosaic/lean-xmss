@@ -7,6 +7,8 @@
 #     sign <seed> <first> <last> <e> <m>   `<pk> <sig>`, the oracle's search.
 #     signref <seed> <first> <last> <e> <m>  `<pk> <sig>` from xmss.sign.
 #     pk <seed> <first> <last>       The public key of keygen_range.
+#     signpast <seed> <first> <last> <e> <m>
+#                                    `<pk> <sig>` from xmss.py without asserts.
 #     signafter <seed> <first> <last> <e> <m> <R> <n>
 #                                    The same at the n-th randomizer after R.
 #     vectorcount                    How many accepted vectors the Foundry test has.
@@ -17,6 +19,7 @@ import importlib
 import os
 import re
 import sys
+import types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common  # noqa: E402
@@ -120,6 +123,32 @@ def foundry_vectors():
     return out
 
 
+def unchecked():
+    """xmss.py as `python3 -O` compiles it: without its `assert`s, which are
+    what refuses a seed, a leaf index or a message that it must not take."""
+    path = os.path.join(common.ROOT, "evm", "xmss.py")
+    module = types.ModuleType("xmss_unchecked")
+    exec(compile(open(path).read(), path, "exec", optimize=1), module.__dict__)
+    module.keccak256 = common.keccak256
+    module.shake256 = common.shake256
+    return module
+
+
+UNCHECKED = unchecked()
+PAST = {}
+
+
+def sign_past(seed, first, last, e, m):
+    """The signature of the signer that refuses nothing."""
+    tag = (seed, first, last, e, m)
+    if tag not in PAST:
+        if len(PAST) >= 256:
+            PAST.clear()
+        pk, sk = UNCHECKED.keygen_range(seed, first, last)
+        PAST[tag] = pk, UNCHECKED.sign(sk, e, m)
+    return PAST[tag]
+
+
 SIGNS = {}
 
 
@@ -164,6 +193,10 @@ def answer(words):
             return "none" if out is None else tohex(out[0]) + "\t" + tohex(out[1])
         case ["pk", seed, first, last]:
             return tohex(spec.key_of(unhex(seed), int(first), int(last))[0])
+        case ["signpast", seed, first, last, e, m]:
+            out = sign_past(unhex(seed), int(first), int(last), int(e),
+                            unhex(m))
+            return "\t".join(map(tohex, out))
         case ["signref", seed, first, last, e, m]:
             out = cached_sign(unhex(seed), int(first), int(last), int(e),
                               unhex(m), reference=True)

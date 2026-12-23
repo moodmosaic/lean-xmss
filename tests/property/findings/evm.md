@@ -64,6 +64,13 @@ choice (#78), and the driver holds each revert to that false.
   added are drawn most: up to 24 after a key or a message and 8 after a
   signature fall in the padding of the canonical call, so the call data is
   that of the signature made but for one length word.
+- A key is asked for a signature that the signer refuses: at the leaf after
+  its last, at leaf `2^32 - 1` or `2^32`, or of a message one byte short, one
+  byte long or empty.  `Spec.sign` answers none before any hash and
+  `xmss.sign` raises.  The same request goes to `xmss.py` compiled without
+  its `assert`s, as `python3 -O` runs it (finding 1 of `spec.md`): it signs
+  all but leaf `2^32`, and all three verifiers refuse what it signs.  After
+  the refusal the last signature made still verifies.
 
 ## Gas
 
