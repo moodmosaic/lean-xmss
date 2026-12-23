@@ -38,7 +38,7 @@ def lowKeySigns (oracle : Oracle) : Property IO := propertyM do
     | [P, prf, root, upperText] =>
       match unhex? P, unhex? prf, unhex? root, parseLevels upperText with
       | some P, some prf, some root, some upper =>
-        let sk : SecretKey := ⟨seed, P, prf, root, upper⟩
+        let sk : SecretKey := ⟨seed, P, prf, root, CACHED, upper⟩
         ensure (upper.length == H - CACHED + 1) "the key has another number of upper levels"
         -- The vector of the repository is the signer's at 235.
         let vectorText ← oracle.ask ["vector", "0"]
