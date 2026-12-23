@@ -18,9 +18,9 @@ repository's own checks.
 
 The EVM driver also runs the stateful scenario of
 `Property/Evm/Game.lean` (a key over leaves `0..=15` signs fresh leaves, signs
-again at later randomizers, signs a second message at a used leaf, and has
-bits flipped; the model says which bytes are valid signatures).  `MADHOUSE=1`
-runs it as random sequences.
+again at later randomizers, signs a second message at a used leaf, has its
+signatures presented to other keys, and has bits flipped; the model says which
+bytes are valid signatures).  `MADHOUSE=1` runs it as random sequences.
 
 The verifier reverts, with no data, on any call that is not the canonical
 encoding of a 40-byte key, a 40-byte message and a 2,264-byte signature.  The

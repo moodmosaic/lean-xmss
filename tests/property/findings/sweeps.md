@@ -68,6 +68,35 @@ the one command:
 `spec-property 100` passes with this fault: a key of its signing property
 signs once.
 
+### A signature under another key
+
+Fault: `keys` of `evm/xmss.py` reads `P` and `SK.prf` without the range of the
+key, as a key over every leaf index does.
+
+```python
+    o = shake256(TAG + bytes(4) + be32(0) + be32(2**H - 1) + adrs(KEYS) + S,
+                 N + 32)
+```
+
+Both runs fail after 1 sequence, shrunk to the one command:
+
+```
+✗ what the keys have signed is what the three verifiers take failed after
+  1 test and 5 shrinks.
+
+  forAll [signature 0 under another key, kind 0]
+  executed signature 0 under another key, kind 0
+  two keys have one P
+```
+
+With this fault the keys over `0..=15` and `0..=7` of one seed, signing one
+message at leaf 0, give the same 26 of their 80 chain values: one one-time
+key under two roots.  `xmss.verify` still refuses each signature under the
+other key, and each with the path of the other, since the digest hashes the
+root.  So no verifier sees this fault, and the command sees it by `P` and by
+the chain values.  `spec-property` sees it too, in the keys of a seed at any
+range.
+
 ## Seeded faults in the hashes and the bytecode
 
 Earlier rounds of this workspace seeded one-line faults in the Lean and

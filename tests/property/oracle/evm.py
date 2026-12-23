@@ -6,6 +6,7 @@
 #     bound                          The warm-call bound of evm/test/LeanXmss.t.sol.
 #     sign <seed> <first> <last> <e> <m>   `<pk> <sig>`, the oracle's search.
 #     signref <seed> <first> <last> <e> <m>  `<pk> <sig>` from xmss.sign.
+#     pk <seed> <first> <last>       The public key of keygen_range.
 #     signafter <seed> <first> <last> <e> <m> <R> <n>
 #                                    The same at the n-th randomizer after R.
 #     vectorcount                    How many accepted vectors the Foundry test has.
@@ -161,6 +162,8 @@ def answer(words):
         case ["sign", seed, first, last, e, m]:
             out = cached_sign(unhex(seed), int(first), int(last), int(e), unhex(m))
             return "none" if out is None else tohex(out[0]) + "\t" + tohex(out[1])
+        case ["pk", seed, first, last]:
+            return tohex(spec.key_of(unhex(seed), int(first), int(last))[0])
         case ["signref", seed, first, last, e, m]:
             out = cached_sign(unhex(seed), int(first), int(last), int(e),
                               unhex(m), reference=True)

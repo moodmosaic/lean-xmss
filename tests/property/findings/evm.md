@@ -50,6 +50,14 @@ choice (#78), and the driver holds each revert to that false.
   signatures verify in all three, neither verifies for the message of the
   other, and they are of one one-time key: each chain value of one, walked
   by `Spec.chain` to the digit of the other, is the other's.
+- A signature made under one key is presented to another: a key of the same
+  seed over `0..=7`, `0..=31`, `4..=11`, `8..=23` or `16..=31`, or a key of
+  another seed.  All three refuse it.  The key of the same seed then signs
+  the same message, at the same leaf when it holds it: the two keys have
+  another `P` and another root, the two signatures share no chain value, and
+  neither verifies with the path of the other.  Only `0..=7` and `0..=31` of
+  these are leanXMSS keys (`b = 3` and `b = 5`), and upstream says a seed
+  makes one key; the others, and the second key itself, are test keys.
 
 ## Gas
 
