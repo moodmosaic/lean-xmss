@@ -478,6 +478,27 @@ every call is 15 gas cheaper.  The property of the decoder model now fails
 on its first revert, `lhs: 173, rhs: 188`, before a call of another length is
 drawn.
 
+## Seeded faults for the forwarded gas
+
+```sh
+HEDGEHOG_ONLY='forwards the bound' LEANXMSS_SEED=52 \
+  lake exe evm-property 100
+```
+
+With the switch in storage a call needs more than the 19,847 that the least
+amount forwards.
+
+```
+✗ a caller left the least gas forwards the bound, and one less does not
+  failed after 2 tests and 9 shrinks.
+
+  forAll "shanghai"
+  forAll "staticcall"
+  forAll false
+  forAll EvmProperty.GasLimit.exact
+  the call uses 21852 gas, and the bound is 19847
+```
+
 ## Seeded faults in the hashes and the bytecode
 
 Earlier rounds of this workspace seeded one-line faults in the Lean and

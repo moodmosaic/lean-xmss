@@ -161,6 +161,22 @@ the error.  A library that takes any code of 780 bytes, and one that gives
 the two hashes of the error in the other order, pass `make -C evm test` and
 `scripts/check.py`.  Both fail here ([sweeps.md](sweeps.md)).
 
+## The gas a caller forwards
+
+`LeanXmssFv/Main.lean` of upstream's pull request 64 checks, on EthLib's rule
+of EIP-150 at Pectra, that 20,262 gas before a warm call and 22,762 before a
+cold one are the least that forward 19,847.  Here a forwarder that asks for
+all gas (`forward` of `oracle/frames.py`) is left a chosen amount at its
+call, by each of the four call kinds, at every fork from Shanghai on, with
+the verifier's address warm or cold.
+
+- The frame of the verifier gets what is left after the 100 or the 2,600 of
+  the access, less a 64th of it, for amounts up to 3,000 either side of the
+  two.
+- From 20,262 and from 22,762 that is 19,847, and from one less 19,846.
+- The frame runs as the call does with that gas.  With 19,847 or more it
+  answers, and no call drawn uses more.
+
 ## Gas
 
 The verifier's callee gas in EELS fits the exact linear model

@@ -1,5 +1,5 @@
-import Property.Evm.Creation
 import Property.Evm.Game
+import Property.Evm.Rules
 import Hedgehog
 
 /-!
@@ -473,6 +473,9 @@ def main (args : List String) : IO UInt32 := do
         long).withShrinkTries 40),
     ("a call of an account that delegates to the verifier runs it",
       (((delegationRunsVerifier v d).withTests cases).withCoverFrom
+        long).withShrinkTries 40),
+    ("a caller left the least gas forwards the bound, and one less does not",
+      (((forwardsTheBound v d).withTests cases).withCoverFrom
         long).withShrinkTries 40),
     ("what the keys have signed is what the three verifiers take",
       signed mode v cases)] select
