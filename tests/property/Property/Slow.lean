@@ -10,7 +10,11 @@ Here the specification signs whole messages at leaf indices `0`, `235` and
 at each leaf, and its answer is held to `evm/xmss.py` and to the repository's
 vector.
 
-A case takes tens of seconds, so this driver is run on its own.
+It also signs with a key of `2^11` leaves at a leaf index from `1024` on,
+where the `2^10` one-time keys that the signer rebuilds do not start at leaf
+`0`.
+
+A case takes minutes, so this driver is run on its own.
 
 ```
 lake exe slow-property            # 1 case
@@ -101,6 +105,65 @@ def lowKeySigns (oracle : Oracle) : Property IO := propertyM do
       | _, _, _, _ => failWith "the oracle gave no low key"
     | _ => failWith s!"the oracle answered {answer.take 200}"
 
+/-- The permutations of a signature besides its search, `SIGN_FIXED` of
+`scripts/scheme.py`. -/
+def signFixed : Nat := 272556
+
+/-- A key of `b = 11` signs at a leaf index of its second block of `2^CACHED`.
+
+`path` rebuilds the one-time keys of the block that holds the leaf.  With
+`b ≤ CACHED` there is one block and it starts at leaf `0`.  Here it starts at
+`1024`: `merkle` numbers its nodes from there, `path` subtracts that start
+from each sibling's index, and the sibling at level `CACHED` is the node at
+`0`, which the key holds, not a surrogate.
+
+The key's levels come from `keygen_range` of `evm/xmss.py`, since `keygen` at
+`b = 11` is 544,810 permutations.  The message is one whose search the oracle
+found to end within 200 attempts; the three leaves of the other property take
+whole searches. -/
+def secondBlockSigns (oracle : Oracle) : Property IO := propertyM do
+  let b := CACHED + 1
+  let seed ← forAllWith hex (genBytesN 32)
+  let e ← forAll (Gen.frequency [
+    (1, Gen.element [2 ^ CACHED, 2 ^ CACHED + 1, 2 ^ b - 2, 2 ^ b - 1]),
+    (1, Gen.nat (.constant (2 ^ CACHED) (2 ^ b - 1)))])
+  let nonce ← forAll (Gen.nat (.constant 0 (2 ^ 32 - 1)))
+  pure do
+    classify "the first or the last leaf of the block"
+      (e = 2 ^ CACHED || e = 2 ^ b - 1)
+    let answer ← oracle.ask ["speckey", hex seed, toString b]
+    match answer.splitOn "\t" with
+    | [P, prf, root, upperText] =>
+      match unhex? P, unhex? prf, unhex? root, parseLevels upperText with
+      | some P, some prf, some root, some upper =>
+        let sk : SecretKey := ⟨seed, P, prf, root, b, upper⟩
+        upper.map (·.length) === List.replicate (H - CACHED) 2 ++ [1]
+        let range := ["0", toString (2 ^ b - 1), toString e]
+        let found ← oracle.ask
+          (["shortmessage", hex seed] ++ range ++ ["200", toString nonce])
+        match found.splitOn "\t" with
+        | [mText, triesText] =>
+          match unhex? mText, triesText.toNat? with
+          | some m, some tries =>
+            let reference ← oracle.ask
+              (["signref", hex seed] ++ range ++ [hex m])
+            let (signed, calls) := runCounted (sign sk e m)
+            match signed with
+            | none => failWith s!"the specification signs nothing at {e}"
+            | some sig =>
+              sameText s!"the signature at {e}"
+                (hex (P ++ root) ++ "\t" ++ hex sig) reference
+              let (ok, verifyCalls) := runCounted (verify (P ++ root) m sig)
+              ok === true
+              verifyCalls.count === 126
+            calls.count === signFixed + tries
+            calls.other === 0
+            run (sign sk (2 ^ b) m) === none
+          | _, _ => failWith s!"the oracle answered {found.take 200}"
+        | _ => failWith s!"the oracle answered {found.take 200}"
+      | _, _, _, _ => failWith "the oracle gave no key"
+    | _ => failWith s!"the oracle answered {answer.take 200}"
+
 end SlowProperty
 
 open SlowProperty in
@@ -110,6 +173,9 @@ def main (args : List String) : IO UInt32 := do
   let seed ← seedNumber
   let oracle ← Oracle.start "spec"
   let ok ← checkSeeded seed "slow" [
-    ("a whole signature of the pruned key at three leaves", (lowKeySigns oracle).withTests cases)]
+    ("a whole signature of the pruned key at three leaves",
+      (lowKeySigns oracle).withTests cases),
+    ("a signature in the second block of a key of 2,048 leaves",
+      ((secondBlockSigns oracle).withTests cases).withShrinkTries 2)]
     select
   pure (if ok then 0 else 1)
