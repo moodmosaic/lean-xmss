@@ -208,4 +208,51 @@ def hashInputs (calls : Calls) : TestT IO (List (List UInt8)) :=
 execution specs. -/
 def callOverhead : Nat := 167
 
+/-- What the driver knows of the verifier before any test: the selector of
+`verify`, the warm-call bound of the Foundry test, and the gas of a call that
+reverts. -/
+structure Verifier where
+  oracle : Oracle
+  selector : List UInt8
+  bound : Nat
+  revertGas : Nat
+
+/-- Whether the three lengths are those of the scheme. -/
+def Triple.exact (t : Triple) : Bool :=
+  t.pk.length == 2 * N && t.m.length == MSG_LEN && t.sig.length == SIG
+
+/-- A call that reverted: it returns no data, runs no KECCAK256 and uses the
+gas of every other revert, since the verifier checks its call data in one
+chain with one exit. -/
+def reverted (v : Verifier) (result : Result) : TestT IO Unit := do
+  result.status === "revert"
+  result.output === []
+  result.inputs.length === 0
+  result.gas === v.revertGas
+
+/-- The gas of a call that ran to the root, from the digits of its digest:
+each digit 0 saves 21 gas and each digit 1 costs one more. -/
+def rootGas (digest : List UInt8) : Nat :=
+  let digit (i : Nat) : Nat :=
+    (digest.getD (i / 4) 0).toNat / 4 ^ (3 - i % 4) % 4
+  let digits := (List.range V).map digit
+  19807 + digits.count 1 - 21 * digits.count 0
+
+/-- The verifier on a triple in the canonical encoding.  For the lengths of
+the scheme it answers `expected`, within the bound; any other length it
+reverts, where the specification answers false. -/
+def verifierAnswers (v : Verifier) (t : Triple) (expected : Bool) :
+    TestT IO Result := do
+  let result ← callVerifier v.oracle (encodeCanonical v.selector t)
+  if t.exact then
+    result.status === "ok"
+    result.output === word (if expected then 1 else 0)
+  else
+    expected === false
+    reverted v result
+  ensure (result.gas + callOverhead ≤ v.bound)
+    s!"the call uses {result.gas + callOverhead} gas, and the bound is \
+      {v.bound}"
+  pure result
+
 end EvmProperty

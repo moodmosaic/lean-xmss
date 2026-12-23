@@ -90,31 +90,19 @@ def join(inputs):
 
 
 def model_abi(cd, value=0):
-    if value:
+    """The rule of evm/README.md: the canonical call is answered, any other
+    reverts."""
+    if value or len(cd) != 2596 or cd[:4] != SELECTOR:
         return "revert"
-    if len(cd) < 0x64 or cd[:4] != SELECTOR:
+    offsets = [int.from_bytes(cd[4 + 32 * i:4 + 32 * (i + 1)], "big")
+               for i in range(3)]
+    lens = [int.from_bytes(cd[at:at + 32], "big")
+            for at in (0x64, 0xc4, 0x124)]
+    padded = any(cd[0xac:0xc4]) or any(cd[0x10c:0x124]) or any(cd[0xa1c:0xa24])
+    if offsets != [0x60, 0xc0, 0x120] or lens != [40, 40, 2264] or padded:
         return "revert"
-    if len(cd) == 2596:
-        offsets = [int.from_bytes(cd[4 + 32 * i:4 + 32 * (i + 1)], "big") for i in range(3)]
-        lens = [int.from_bytes(cd[0x64:0x84], "big"), int.from_bytes(cd[0xc4:0xe4], "big"),
-                int.from_bytes(cd[0x124:0x144], "big")]
-        pads_zero = not any(cd[0xac:0xc4]) and not any(cd[0x10c:0x124]) and not any(cd[0xa1c:0xa24])
-        if offsets == [0x60, 0xc0, 0x120] and lens == [40, 40, 2264] and pads_zero:
-            ok = common.ref_verify(cd[0x84:0xac], cd[0xe4:0x10c], cd[0x144:0xa1c])[0]
-            return f"ok\t{str(ok).lower()}"
-    lens = []
-    for slot in (0x04, 0x24, 0x44):
-        off = int.from_bytes(cd[slot:slot + 32], "big")
-        if off > len(cd) - 0x24:
-            return "revert"
-        lp = off + 4
-        ln = int.from_bytes(cd[lp:lp + 32], "big")
-        if ln > len(cd) - (lp + 32):
-            return "revert"
-        lens.append(ln)
-    if lens == [40, 40, 2264]:
-        return "revert"
-    return "ok\tfalse"
+    ok = common.ref_verify(cd[0x84:0xac], cd[0xe4:0x10c], cd[0x144:0xa1c])[0]
+    return f"ok\t{str(ok).lower()}"
 
 
 def foundry_vectors():

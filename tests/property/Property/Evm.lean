@@ -18,6 +18,11 @@ calls:
   non-canonical forms, against an independent decoder model;
 * calls with value and calls with a changed selector.
 
+The verifier takes the canonical encoding of a 40-byte key, a 40-byte message
+and a 2,264-byte signature, and reverts on any other call data, with no data.
+The specification answers false for a key, message or signature of another
+length, so there the two differ by design: a revert is held to that false.
+
 The inputs of every KECCAK256 that the verifier runs are compared with the
 Keccak-256 inputs of `Spec.verify`, so a byte that the verifier hashes and the
 specification does not is seen even when both refuse.
@@ -42,13 +47,30 @@ def boundFrom (oracle : Oracle) : IO Nat := do
   | some n => pure n
   | none => throw (IO.userError s!"the oracle gave no bound: {text}")
 
+/-- The gas of the call with no call data, which reverts. -/
+def revertGasFrom (oracle : Oracle) : IO Nat := do
+  let text ← oracle.askIO ["call", "-"]
+  match text.splitOn "\t" with
+  | ["revert", "-", gas, "-"] =>
+    match gas.toNat? with
+    | some n => pure n
+    | none => throw (IO.userError s!"the oracle gave no gas: {text}")
+  | _ => throw (IO.userError s!"the empty call did not revert: {text}")
+
+/-- A call that ran to the root uses the gas its digits give. -/
+def usesRootGas (result : Result) : TestT IO Unit :=
+  match result.inputs.head? with
+  | none => failWith "the call ran no hash"
+  | some first => result.gas === rootGas (run (keccak256 first))
+
 /-- The hashes of an accepting verification: the digest, the chains, the leaf
 and the 32 nodes. -/
 def acceptingHashes : Nat := 114
 
 def digestHashes : Nat := 1
 
-def checkVectors (oracle : Oracle) (selector : List UInt8) (bound : Nat) : Property IO := propertyM do
+def checkVectors (v : Verifier) : Property IO := propertyM do
+  let oracle := v.oracle
   pure do
     for (kind, word_) in [("vector", "vector"), ("formalvector", "formalvector")] do
       let countText ← oracle.ask [kind ++ "count"]
@@ -69,11 +91,8 @@ def checkVectors (oracle : Oracle) (selector : List UInt8) (bound : Nat) : Prope
             ensure (leanInputs.length == acceptingHashes) "a vector has another hash count"
             let answer ← oracle.ask ["verify", hex pk, hex m, hex sig]
             answer === "true\ttrue"
-            let result ← callVerifier oracle (encodeCanonical selector ⟨pk, m, sig⟩)
-            result.status === "ok"
-            result.output === word 1
-            ensure (result.gas + callOverhead ≤ bound)
-              s!"the call uses {result.gas + callOverhead} gas, and the bound is {bound}"
+            let result ← verifierAnswers v ⟨pk, m, sig⟩ true
+            usesRootGas result
             ensure (result.inputs == leanInputs)
               s!"the verifier hashes other inputs than the specification: {result.inputs.length} against \
                 {leanInputs.length}"
@@ -81,9 +100,11 @@ def checkVectors (oracle : Oracle) (selector : List UInt8) (bound : Nat) : Prope
         | _ => failWith s!"the oracle answered {answer.take 200}"
 
 /-- The verifier on any signature, canonical encoded: the answer and every
-hash input of the specification, and the Python reference. -/
-def answersAsSpec (oracle : Oracle) (selector : List UInt8) (bound : Nat) : Property IO :=
+hash input of the specification, and the Python reference.  A signature of
+another length makes the verifier revert, before any hash. -/
+def answersAsSpec (v : Verifier) : Property IO :=
   propertyM do
+    let oracle := v.oracle
     let key ← forAll genKey
     let m ← forAllWith hex genMessage
     let change ← forAll genChange
@@ -120,19 +141,18 @@ def answersAsSpec (oracle : Oracle) (selector : List UInt8) (bound : Nat) : Prop
         boolText lean === a
         ensure (a == b) "xmss.py and the reference verifier differ"
       | _ => failWith s!"the oracle answered {answer}"
-      let result ← callVerifier oracle (encodeCanonical selector t)
-      result.status === "ok"
-      result.output === word (if lean then 1 else 0)
-      ensure (result.gas + callOverhead ≤ bound)
-        s!"the call uses {result.gas + callOverhead} gas, and the bound is {bound}"
+      let result ← verifierAnswers v t lean
+      classify "the verifier reverts" (!t.exact)
+      if leanInputs.length = acceptingHashes then usesRootGas result
       ensure (result.inputs == leanInputs)
         s!"the verifier hashes other inputs than the specification: {result.inputs.length} against \
           {leanInputs.length}"
 
 /-- A signature under the key whose root differs in one bit reaches the original
 root, so only the comparison of the roots refuses it, on every bit. -/
-def rootCompared (oracle : Oracle) (selector : List UInt8) (bound : Nat) : Property IO :=
+def rootCompared (v : Verifier) : Property IO :=
   propertyM do
+    let oracle := v.oracle
     let key ← forAll genKey
     let m ← forAllWith hex genMessage
     let bit ← forAll (Gen.nat (.constant 0 (8 * N - 1)))
@@ -146,16 +166,16 @@ def rootCompared (oracle : Oracle) (selector : List UInt8) (bound : Nat) : Prope
       calls.count === 126
       let leanInputs ← hashInputs calls
       leanInputs.length === acceptingHashes
-      let result ← callVerifier oracle (encodeCanonical selector t)
-      result.status === "ok"
-      result.output === word 0
-      ensure (result.gas + callOverhead ≤ bound)
-        s!"the call uses {result.gas + callOverhead} gas, and the bound is {bound}"
+      let result ← verifierAnswers v t false
+      usesRootGas result
       ensure (result.inputs == leanInputs)
         s!"the verifier hashes other inputs than the specification: {result.inputs.length} against \
           {leanInputs.length}"
 
-/-! ### ABI edge cases against a decoder model -/
+/-! ### ABI edge cases against a decoder model
+
+The model is the rule of `evm/README.md`: the canonical encoding of the three
+lengths is answered, and every other call reverts. -/
 
 /-- What is done to the canonical call data. -/
 inductive AbiChange where
@@ -201,6 +221,13 @@ def genAbiChange : Gen AbiChange := do
       let mLen ← Gen.element [0, 1, 39, 40, 41, 44]
       let sigLen ← Gen.element [0, 1, 2263, 2264, 2265, 2300]
       pure (.wrongLengths pkLen mLen sigLen)),
+    -- Other lengths whose encoding is as long as the canonical one: only the
+    -- length words, and a padding byte if it is not zero, tell them apart.
+    (1, do
+      let pkLen ← Gen.element [33, 39, 40, 41, 64]
+      let mLen ← Gen.element [33, 39, 40, 41, 64]
+      let sigLen ← Gen.element [2241, 2263, 2264, 2265, 2272]
+      pure (.wrongLengths pkLen mLen sigLen)),
     (1, do
       let pos ← Gen.nat (.constant 0 3)
       pure (.selector pos nonzero)),
@@ -241,8 +268,11 @@ def applyAbiChange (selector : List UInt8) (t : Triple) : AbiChange → List UIn
 where
   intAt (bytes : List UInt8) (start : Nat) : Nat := toNat ((bytes.drop start).take 32)
 
-def abiModel (oracle : Oracle) (selector : List UInt8) (bound : Nat) : Property IO :=
+def abiModel (v : Verifier) : Property IO :=
   propertyM do
+    let oracle := v.oracle
+    let selector := v.selector
+    let bound := v.bound
     let index ← forAll (Gen.nat (.constant 0 2))
     let change ← forAll genAbiChange
     pure do
@@ -268,15 +298,18 @@ def abiModel (oracle : Oracle) (selector : List UInt8) (bound : Nat) : Property 
           | .length .. => label "a length word changed"
           | .padding .. => label "a byte that must be zero set"
           | .gap _ => label "a gap between the head and the tails"
-          | .wrongLengths .. => label "another triple, in a valid ABI encoding"
+          | .wrongLengths pkLen mLen sigLen =>
+            label "another triple, in a valid ABI encoding"
+            cover 1 "another triple in 2,596 bytes of call data"
+              (calldata.length = 2596 &&
+                (pkLen, mLen, sigLen) != (2 * N, MSG_LEN, SIG))
           | .selector .. => label "a byte of the selector changed"
           | .value _ => label "a call with value"
+          classify "the call reverts" (answer = "revert")
           if answer = "revert" then
             let result ← if wei = 0 then callVerifier oracle calldata
               else callWithValue oracle calldata wei
-            result.status === "revert"
-            ensure (result.gas + callOverhead ≤ bound)
-              s!"the reverting call uses {result.gas + callOverhead} gas, and the bound is {bound}"
+            reverted v result
           else
             match answer.splitOn "\t" with
             | ["ok", expected] =>
@@ -301,18 +334,21 @@ def main (args : List String) : IO UInt32 := do
   let some selector := unhex? (← oracle.askIO ["selector"])
     | throw (IO.userError "the oracle gave no selector")
   let bound ← boundFrom oracle
+  let v : Verifier := ⟨oracle, selector, bound, ← revertGasFrom oracle⟩
   let mode ← Mode.fromEnv
   let long := 300
   let quarter := max 25 (cases / 4)
   let ok ← checkGroup "evm" [
     ("the Foundry and Lean vectors, hash by hash",
-      (checkVectors oracle selector bound).withTests 1),
+      (checkVectors v).withTests 1),
     ("the verifier answers as the specification, hash by hash",
-      (((answersAsSpec oracle selector bound).withTests cases).withCoverFrom long).withShrinkTries 40),
+      (((answersAsSpec v).withTests cases).withCoverFrom long).withShrinkTries
+        40),
     ("a root one bit from the key's is refused at the root",
-      (((rootCompared oracle selector bound).withTests (max 5 quarter)).withCoverFrom (max 25 (long / 4))).withShrinkTries 40),
+      (((rootCompared v).withTests (max 5 quarter)).withCoverFrom
+        (max 25 (long / 4))).withShrinkTries 40),
     ("call data in the canonical and other encodings, against the decoder model",
-      ((abiModel oracle selector bound).withTests cases).withShrinkTries 40),
+      (((abiModel v).withTests cases).withCoverFrom long).withShrinkTries 40),
     ("what the keys have signed is what the three verifiers take",
-      signed mode ⟨oracle, selector, bound⟩ cases)] select
+      signed mode v cases)] select
   pure (if ok then 0 else 1)
