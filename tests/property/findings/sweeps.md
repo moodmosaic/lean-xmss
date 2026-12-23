@@ -545,6 +545,29 @@ it has PUSH0, 799 bytes.
 The other two properties pass: that verifier answers the same at every fork
 from Shanghai on.
 
+## Seeded faults for the call data
+
+```sh
+HEDGEHOG_ONLY='decoder model,one bit changed' LEANXMSS_SEED=54 \
+  lake exe evm-property 100
+```
+
+The last byte of the padding of the key is not looked at:
+`%cd_nonzero_or(CD_PK + PK_BYTES, 23)` for 24.
+
+```
+✗ one bit changed outside the three arguments, and the call reverts failed
+  after 1 test and 0 shrinks.
+
+  with bit 0 of byte 195 changed the call gives ok 0000...0001 for 19724 gas
+```
+
+The property of the decoder model passes 100 cases: a drawn change falls on
+that byte about once in 2,000.
+
+With the length of the key not compared, the sweep fails at its first bit,
+for the 15 gas: `the call gives revert - for 173 gas`.
+
 ## Seeded faults in the hashes and the bytecode
 
 Earlier rounds of this workspace seeded one-line faults in the Lean and
