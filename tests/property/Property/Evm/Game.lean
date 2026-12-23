@@ -15,6 +15,15 @@ Python reference and the EVM verifier are all asked and must answer as the
 model.  The commands are types with a `Command` instance each, and
 `scenarioFrom` runs them once, in order, or in random sequences when the
 environment has `MADHOUSE=1`.
+
+A fresh leaf is signed by `xmss.sign` itself; only a signature at a later
+randomizer, which `xmss.sign` does not make, comes from the oracle's own
+search.
+
+Commands are generated before any runs, each for the state that `next` of
+the commands before it gives.  `apply` returns that same state with the bytes
+added: a command that kept `count` as it was would leave every later command
+on a signature it does not see, skipped by its `check`.
 -/
 
 open Hedgehog Support
@@ -32,9 +41,13 @@ structure Base where
   deriving Inhabited
 
 structure World where
+  /-- The number of signatures made.  It is known before a command runs, so
+  the commands after it are generated for it. -/
   count : Nat := 0
-  made : Array Base := #[]
+  /-- The leaf indices signed at, of each key; known as `count` is. -/
   used : List (String × Nat) := []
+  /-- The signatures made, in order: `count` of them once a command ran. -/
+  made : Array Base := #[]
   deriving Inhabited
 
 abbrev Context := Verifier
@@ -44,7 +57,28 @@ def Key.signName (key : Key) : String := s!"{key.seed}:{key.first}:{key.last}"
 def World.accepts (world : World) (pk m sig : List UInt8) : Bool :=
   world.made.any fun base => base.pk == pk && base.m == m && base.sig == sig
 
+/-- The state once a key signs at a leaf, before the bytes are known. -/
+def World.signs (world : World) (key : Key) (leaf : Nat) : World :=
+  let name := (key.signName, leaf)
+  { world with
+    count := world.count + 1
+    used := if world.used.contains name then world.used
+      else name :: world.used }
+
+/-- The state once that signature is made. -/
+def World.add (world : World) (base : Base) : World :=
+  { world.signs base.key base.leaf with made := world.made.push base }
+
+/-- The signature of a key at a leaf, from the reference signer. -/
+def signAt (ctx : Context) (key : Key) (leaf : Nat) (m : List UInt8) :
+    TestT IO Base := do
+  let seed := hex (List.replicate 32 key.seed)
+  let (pk, sig) ← askTriple ctx.oracle ["signref", seed, toString key.first,
+    toString key.last, toString leaf, hex m]
+  pure ⟨key, pk, m, leaf, sig⟩
+
 def judge (ctx : Context) (world : World) (pk m sig : List UInt8) : TestT IO Bool := do
+  world.made.size === world.count
   let expected := world.accepts pk m sig
   run (verify pk m sig) === expected
   let answer ← ctx.oracle.ask ["verify", hex pk, hex m, hex sig]
@@ -74,27 +108,24 @@ instance : Command SignCmd World Context IO where
       else Gen.element unused
     let m ← genMessage
     pure ⟨key, leaf, m⟩
-  next _ c world :=
-    { world with count := world.count + 1, used := (c.key.signName, c.leaf) :: world.used }
+  next _ c world := world.signs c.key c.leaf
   check _ c world :=
     c.key.first ≤ c.leaf && c.leaf ≤ c.key.last &&
       !world.used.contains (c.key.signName, c.leaf)
   apply ctx c world := do
-    let seed := hex (List.replicate 32 c.key.seed)
-    let (pk, sig) ← askTriple ctx.oracle
-      ["sign", seed, toString c.key.first, toString c.key.last, toString c.leaf, hex c.m]
-    let base : Base := ⟨c.key, pk, c.m, c.leaf, sig⟩
-    let world := { world with made := world.made.push base }
-    (← judge ctx world pk c.m sig) === true
+    let base ← signAt ctx c.key c.leaf c.m
+    let world := world.add base
+    (← judge ctx world base.pk c.m base.sig) === true
     pure world
 
-/-- The same key and message at the next randomizer with digit sum T. -/
+/-- The same key and message at a later randomizer with digit sum T: the
+first or the second after the randomizer of the signature. -/
 structure ResignCmd where
   i : Nat
   skip : Nat
 
 instance : Command ResignCmd World Context IO where
-  label c := s!"signature {c.i} again at randomizer {c.skip + 1} after its own"
+  label c := s!"signature {c.i} again at randomizer {c.skip} after its own"
   build _ := ResignCmd.mk 0 <$> Gen.nat (.constant 1 2)
   buildIn _ world :=
     ResignCmd.mk <$> Gen.nat (.constant 0 (max 0 (world.count - 1))) <*> Gen.nat (.constant 1 2)
@@ -102,13 +133,15 @@ instance : Command ResignCmd World Context IO where
   check _ c world := c.i < world.count
   apply ctx c world := do
     let base := world.made[c.i]!
+    cover 10 "a signature made by a command is signed again or changed"
+      (c.i ≥ 2)
     let seed := hex (List.replicate 32 base.key.seed)
     let (pk, sig) ← askTriple ctx.oracle
-      ["resign", seed, toString base.key.first, toString base.key.last, toString base.leaf,
-        hex base.m, toString c.skip]
+      ["signafter", seed, toString base.key.first, toString base.key.last,
+        toString base.leaf, hex base.m, hex ((base.sig.drop 4).take N),
+        toString c.skip]
     ensure (sig != base.sig) "the signature at another randomizer is the same bytes"
-    let added : Base := ⟨base.key, pk, base.m, base.leaf, sig⟩
-    let world := { world with made := world.made.push added }
+    let world := world.add ⟨base.key, pk, base.m, base.leaf, sig⟩
     (← judge ctx world pk base.m sig) === true
     (← judge ctx world base.pk base.m base.sig) === true
     pure world
@@ -129,6 +162,8 @@ instance : Command TamperCmd World Context IO where
   check _ c world := c.i < world.count
   apply ctx c world := do
     let base := world.made[c.i]!
+    cover 10 "a signature made by a command is signed again or changed"
+      (c.i ≥ 2)
     (← judge ctx world base.pk base.m (flipBit base.sig c.pos c.bit)) === false
     pure world
 
@@ -136,23 +171,25 @@ def script : List (Context → World → Gen (CommandWrapper World IO)) :=
   [Command.gen SignCmd, Command.gen SignCmd, Command.gen ResignCmd, Command.gen ResignCmd,
     Command.gen TamperCmd, Command.gen TamperCmd, Command.gen SignCmd]
 
-/-- Two signatures of one key at leaves 0 and 1, before the script. -/
+/-- The key of the first two signatures. -/
+def firstKey : Key := ⟨0, 0, 15⟩
+
+/-- The state that the commands are generated from: two signatures of one key
+at leaves 0 and 1, which `firstSignatures` makes before the first command. -/
+def World.start : World := ({} : World).signs firstKey 0 |>.signs firstKey 1
+
+/-- The two signatures of the start state. -/
 def firstSignatures (ctx : Context) (world : World) : TestT IO World := do
-  let key : Key := ⟨0, 0, 15⟩
-  let seed := hex (List.replicate 32 key.seed)
-  ([0, 1] : List Nat).foldlM (init := world) fun world leaf => do
+  let world ← ([0, 1] : List Nat).foldlM (init := world) fun world leaf => do
     let m := (List.range MSG_LEN).map fun j => (leaf + j).toUInt8
-    let (pk, sig) ← askTriple ctx.oracle
-      ["sign", seed, toString key.first, toString key.last, toString leaf, hex m]
-    let base : Base := ⟨key, pk, m, leaf, sig⟩
-    let made := world.made.push base
-    let used := (key.signName, leaf) :: world.used
-    let world := { world with count := world.count + 1, made := made, used := used }
-    (← judge ctx world pk m sig) === true
-    pure world
+    let base ← signAt ctx firstKey leaf m
+    pure { world with made := world.made.push base }
+  for base in world.made do
+    (← judge ctx world base.pk base.m base.sig) === true
+  pure world
 
 def signed (mode : Mode) (ctx : Context) (sequences : Nat) : Property IO :=
-  let run := scenarioFrom (pure { count := 0, made := #[], used := [] }) mode ctx script
+  let run := scenarioFrom (pure World.start) mode ctx script
     (range := .constant 1 7) (setup := firstSignatures ctx)
   match mode with
   | .deterministic => run.withCoverFrom 2

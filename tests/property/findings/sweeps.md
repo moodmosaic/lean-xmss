@@ -42,3 +42,22 @@ final runs:
   of other lengths; the expected cost now follows the input length.
 - `gate-property` ran `check.py` without `-B`; a stale `__pycache__` from a
   mutated `xmss.py` made the next mutation look caught.
+
+Three more were found when the suite was brought to upstream `85ea0cc`:
+
+- A gate change that found no text to change was not made, and its property
+  failed for that alone.  Four changes found none after the runtime went from
+  905 to 780 bytes, one of them in the group that must fail.  The property
+  `every change finds its text` now fails first.
+- The commands of the scenario returned from `apply` a state without the
+  `count` and `used` that `next` had given the commands generated after them.
+  `count` stayed at the two signatures of the setup, so a command on a later
+  signature was skipped by its `check`: in 40 random sequences
+  (`LEANXMSS_SEED=7 MADHOUSE=1`) none signed again or changed a signature that
+  a command had made.  With the whole state returned, 45% of the sequences do,
+  and the scenario asks for 10%.
+- With that fixed, the first run failed: `signature 0 again at randomizer 3`,
+  then the same of the signature it gave, came back as the same bytes.  The
+  oracle counted randomizers from `R0`, not from the randomizer of the
+  signature given.  It now searches from the one after it.
+

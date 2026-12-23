@@ -4,7 +4,10 @@
 #     call <calldata>                `<status> <output> <gas> <hash inputs>`.
 #     callvalue <calldata> <wei>     The same for a call that carries value.
 #     bound                          The warm-call bound of evm/test/LeanXmss.t.sol.
-#     sign <seed> <first> <last> <e> <m>   `<pk> <sig>` from the reference signer.
+#     sign <seed> <first> <last> <e> <m>   `<pk> <sig>`, the oracle's search.
+#     signref <seed> <first> <last> <e> <m>  `<pk> <sig>` from xmss.sign.
+#     signafter <seed> <first> <last> <e> <m> <R> <n>
+#                                    The same at the n-th randomizer after R.
 #     vectorcount                    How many accepted vectors the Foundry test has.
 #     vector <i>                     `<label> <pk> <m> <sig>` of an accepted foundry vector.
 
@@ -119,15 +122,18 @@ def foundry_vectors():
 SIGNS = {}
 
 
-def cached_sign(seed, first, last, e, m, skip=0, root_bit=None):
-    tag = (seed, first, last, e, m, skip, root_bit)
+def cached_sign(seed, first, last, e, m, skip=0, root_bit=None,
+                reference=False, after=None):
+    tag = (seed, first, last, e, m, skip, root_bit, reference, after)
     if tag in SIGNS:
         return SIGNS[tag]
     if len(SIGNS) >= 256:
         SIGNS.clear()
     pk, sk = spec.key_of(seed, first, last)
-    if root_bit is None:
-        sig = spec.fast_sign(sk, e, m, skip)
+    if reference:
+        sig = spec.xmss.sign(sk, e, m)
+    elif root_bit is None:
+        sig = spec.fast_sign(sk, e, m, skip, after)
     else:
         S, P, prf, root, f, l, levels, surrogate = sk
         other = bytearray(root)
@@ -155,6 +161,14 @@ def answer(words):
         case ["sign", seed, first, last, e, m]:
             out = cached_sign(unhex(seed), int(first), int(last), int(e), unhex(m))
             return "none" if out is None else tohex(out[0]) + "\t" + tohex(out[1])
+        case ["signref", seed, first, last, e, m]:
+            out = cached_sign(unhex(seed), int(first), int(last), int(e),
+                              unhex(m), reference=True)
+            return "none" if out is None else "\t".join(map(tohex, out))
+        case ["signafter", seed, first, last, e, m, R, n]:
+            out = cached_sign(unhex(seed), int(first), int(last), int(e),
+                              unhex(m), int(n) - 1, after=unhex(R))
+            return "none" if out is None else "\t".join(map(tohex, out))
         case ["resign", seed, first, last, e, m, skip]:
             out = cached_sign(unhex(seed), int(first), int(last), int(e), unhex(m), int(skip))
             return "none" if out is None else tohex(out[0]) + "\t" + tohex(out[1])
