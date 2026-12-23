@@ -10,9 +10,10 @@ made.  The model here is that state, and its answer for any bytes is that
 they are a signature made.
 
 The commands sign a fresh leaf of a key, sign the same message again at
-another randomizer, sign another message at a leaf already used, and flip a
-bit; after each, the specification, the Python reference and the EVM verifier
-are all asked and must answer as the model.
+another randomizer, sign another message at a leaf already used, present a
+signature to another key, and flip a bit; after each, the specification, the
+Python reference and the EVM verifier are all asked and must answer as the
+model.
 
 The commands are types with a `Command` instance each, and `scenarioFrom` runs
 them once, in order, or in random sequences when the environment has
@@ -69,9 +70,16 @@ def World.signs (world : World) (key : Key) (leaf : Nat) : World :=
     used := if world.used.contains name then world.used
       else name :: world.used }
 
-/-- The state once that signature is made. -/
+/-- The state once that signature is made.  A leaf that has signed another
+message is kept as reused. -/
 def World.add (world : World) (base : Base) : World :=
-  { world.signs base.key base.leaf with made := world.made.push base }
+  let name := (base.key.signName, base.leaf)
+  let again := world.made.any fun other =>
+    (other.key.signName, other.leaf) == name && other.m != base.m
+  { world.signs base.key base.leaf with
+    made := world.made.push base
+    reused := if again && !world.reused.contains name
+      then name :: world.reused else world.reused }
 
 /-- The signature of a key at a leaf, from the reference signer. -/
 def signAt (ctx : Context) (key : Key) (leaf : Nat) (m : List UInt8) :
@@ -195,10 +203,9 @@ instance : Command ReuseCmd World Context IO where
     again.pk === base.pk
     ensure (again.sig != base.sig)
       "another message at a leaf has the signature of the first"
-    let name := (base.key.signName, base.leaf)
-    let world := { world.add again with
-      reused := if world.reused.contains name then world.reused
-        else name :: world.reused }
+    let world := world.add again
+    ensure (world.reused.contains (base.key.signName, base.leaf))
+      "the model did not keep the reuse"
     (← judge ctx world again.pk m again.sig) === true
     (← judge ctx world base.pk base.m base.sig) === true
     (← judge ctx world base.pk base.m again.sig) === false
@@ -214,6 +221,75 @@ instance : Command ReuseCmd World Context IO where
       ensure (run (chain P base.leaf i start (min xi yi) (max xi yi)) == stop)
         s!"chain {i} of the two signatures is not of one one-time key"
     cover 10 "a leaf signs two messages" true
+    pure world
+
+/-- The ranges of the keys that a command makes beside a key, of its seed:
+within its sixteen leaves, around them, across their end and past them. -/
+def siblingRanges : List (Nat × Nat) :=
+  [(0, 7), (0, 31), (4, 11), (8, 23), (16, 31)]
+
+/-- A signature made under one key, presented to another: a key of the same
+seed over another range, or a key of another seed.
+
+A seed makes one key, and upstream says never to make two.  Here two are
+made, to see what the three implementations do.  `P` is read from SHAKE256 of
+the seed with the first and the last leaf index of the key, so two keys of
+one seed over two ranges have two `P`, and with them other one-time keys,
+nodes and roots, at a leaf and on a path that both ranges hold too.  The
+digest hashes `P` and the root.  So the model's answer is the one it has for
+any bytes: a signature under one key is none under the other.
+
+The key of the same seed then signs the same message, at the same leaf when
+its range holds it.  The two signatures must share no chain value, and
+neither verifies with the path of the other. -/
+structure PresentCmd where
+  i : Nat
+  kind : Nat
+
+instance : Command PresentCmd World Context IO where
+  label c := s!"signature {c.i} under another key, kind {c.kind}"
+  build _ := PresentCmd.mk 0 <$> Gen.nat (.constant 0 5)
+  buildIn _ world :=
+    PresentCmd.mk <$> Gen.nat (.constant 0 (max 0 (world.count - 1))) <*>
+      Gen.nat (.constant 0 5)
+  next _ c world :=
+    if c.kind < 4 then { world with count := world.count + 1 } else world
+  check _ c world := c.i < world.count
+  apply ctx c world := do
+    let base := world.made[c.i]!
+    let ranges := siblingRanges.filter
+      (· != (base.key.first, base.key.last))
+    let (first, last) := ranges.getD (c.kind % ranges.length) (0, 7)
+    let otherSeed : UInt8 := if base.key.seed = 0 then 1 else 0
+    let key : Key := match c.kind with
+      | 4 => ⟨otherSeed, base.key.first, base.key.last⟩
+      | 5 => ⟨otherSeed, 16, 31⟩
+      | _ => ⟨base.key.seed, first, last⟩
+    let seed := hex (List.replicate 32 key.seed)
+    let pk ← ctx.oracle.askBytes
+      ["pk", seed, toString key.first, toString key.last]
+    classify "a key of the same seed over another range" (c.kind < 4)
+    classify "a key of another seed" (c.kind ≥ 4)
+    ensure (pk.take N != base.pk.take N) "two keys have one P"
+    ensure (pk.drop N != base.pk.drop N) "two keys have one root"
+    (← judge ctx world pk base.m base.sig) === false
+    if c.kind ≥ 4 then pure world else
+    let shared := key.first ≤ base.leaf && base.leaf ≤ key.last
+    let other ← signAt ctx key (if shared then base.leaf else key.first) base.m
+    other.pk === pk
+    let world := world.add other
+    (← judge ctx world pk base.m other.sig) === true
+    (← judge ctx world base.pk base.m other.sig) === false
+    cover 5 "two keys of one seed sign at one leaf" shared
+    if shared then
+      let pairs := (chainValues base.sig).zip (chainValues other.sig)
+      ensure (pairs.all fun (a, b) => a != b)
+        "two keys of one seed open the same chain value at a leaf"
+      let cut := 4 + N + V * N
+      (← judge ctx world base.pk base.m
+        (base.sig.take cut ++ other.sig.drop cut)) === false
+      (← judge ctx world pk base.m
+        (other.sig.take cut ++ base.sig.drop cut)) === false
     pure world
 
 /-- A bit of a signature made is flipped. -/
@@ -239,8 +315,9 @@ instance : Command TamperCmd World Context IO where
 
 def script : List (Context → World → Gen (CommandWrapper World IO)) :=
   [Command.gen SignCmd, Command.gen SignCmd, Command.gen ResignCmd,
-    Command.gen ReuseCmd, Command.gen ResignCmd, Command.gen TamperCmd,
-    Command.gen ReuseCmd, Command.gen TamperCmd, Command.gen SignCmd]
+    Command.gen ReuseCmd, Command.gen PresentCmd, Command.gen ResignCmd,
+    Command.gen TamperCmd, Command.gen PresentCmd, Command.gen ReuseCmd,
+    Command.gen TamperCmd, Command.gen SignCmd]
 
 /-- The key of the first two signatures. -/
 def firstKey : Key := ⟨0, 0, 15⟩
