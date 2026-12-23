@@ -37,10 +37,7 @@ structure World where
   used : List (String × Nat) := []
   deriving Inhabited
 
-structure Context where
-  oracle : Oracle
-  selector : List UInt8
-  bound : Nat
+abbrev Context := Verifier
 
 def Key.signName (key : Key) : String := s!"{key.seed}:{key.first}:{key.last}"
 
@@ -52,11 +49,7 @@ def judge (ctx : Context) (world : World) (pk m sig : List UInt8) : TestT IO Boo
   run (verify pk m sig) === expected
   let answer ← ctx.oracle.ask ["verify", hex pk, hex m, hex sig]
   (answer.splitOn "\t").head? === some (if expected then "true" else "false")
-  let result ← callVerifier ctx.oracle (encodeCanonical ctx.selector ⟨pk, m, sig⟩)
-  result.status === "ok"
-  result.output === word (if expected then 1 else 0)
-  ensure (result.gas + callOverhead ≤ ctx.bound)
-    s!"the call uses {result.gas + callOverhead} gas, and the bound is {ctx.bound}"
+  let _ ← verifierAnswers ctx ⟨pk, m, sig⟩ expected
   pure expected
 
 def genSmallKey : Gen Key := do
