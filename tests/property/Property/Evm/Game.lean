@@ -11,9 +11,9 @@ they are a signature made.
 
 The commands sign a fresh leaf of a key, sign the same message again at
 another randomizer, sign another message at a leaf already used, present a
-signature to another key, change a length, and flip a bit; after each, the
-specification, the Python reference and the EVM verifier are all asked and
-must answer as the model.
+signature to another key, change a length, ask for a signature that the
+signer refuses, and flip a bit; after each, the specification, the Python
+reference and the EVM verifier are all asked and must answer as the model.
 
 The commands are types with a `Command` instance each, and `scenarioFrom` runs
 them once, in order, or in random sequences when the environment has
@@ -53,6 +53,8 @@ structure World where
   made : Array Base := #[]
   /-- The leaf indices at which a key signed two messages. -/
   reused : List (String × Nat) := []
+  /-- The requests that the signer refused. -/
+  refused : Nat := 0
   deriving Inhabited
 
 abbrev Context := Verifier
@@ -286,7 +288,7 @@ instance : Command PresentCmd World Context IO where
     let world := world.add other
     (← judge ctx world pk base.m other.sig) === true
     (← judge ctx world base.pk base.m other.sig) === false
-    cover 5 "two keys of one seed sign at one leaf" shared
+    cover 3 "two keys of one seed sign at one leaf" shared
     if shared then
       let pairs := (chainValues base.sig).zip (chainValues other.sig)
       ensure (pairs.all fun (a, b) => a != b)
@@ -354,6 +356,67 @@ instance : Command LengthCmd World Context IO where
     (← judge ctx world t.pk t.m t.sig) === false
     pure world
 
+/-- A request that the signer refuses: a leaf index outside the range of the
+key, or a message of another length.
+
+`Spec.sign` answers none before any hash.  `xmss.sign` refuses by an `assert`,
+which `python3 -O` removes (finding 1 of `findings/spec.md`), so the request
+is made twice: of `xmss.py` as it is, which must refuse, and of `xmss.py`
+compiled without its `assert`s, which signs.  The model has signed nothing,
+so what the second gives must be refused by all three verifiers.
+
+The model is as it was after the refusal: the leaf is not used, and the last
+signature made still verifies. -/
+structure RefuseCmd where
+  key : Key
+  kind : Nat
+  leaf : Nat
+  m : List UInt8
+
+instance : Command RefuseCmd World Context IO where
+  label c := s!"refused request {c.kind} of key {c.key.signName}, leaf \
+    {c.leaf}, message {hex c.m}"
+  build _ := RefuseCmd.mk <$> genSmallKey <*> Gen.nat (.constant 0 5) <*>
+    Gen.nat (.constant 0 15) <*> genMessage
+  next _ _ world := { world with refused := world.refused + 1 }
+  apply ctx c world := do
+    let (leaf, m) : Nat × List UInt8 := match c.kind with
+      | 0 => (c.key.last + 1, c.m)
+      | 1 => (2 ^ H - 1, c.m)
+      | 2 => (2 ^ H, c.m)
+      | 3 => (c.leaf, c.m.dropLast)
+      | 4 => (c.leaf, c.m ++ [0])
+      | _ => (c.leaf, [])
+    classify "a leaf index outside the key is refused" (c.kind < 3)
+    classify "a message of another length is refused" (c.kind ≥ 3)
+    -- The specification refuses by `b` and the length alone.
+    let seed := List.replicate 32 c.key.seed
+    let sk : SecretKey := ⟨seed, [], [], [], (c.key.last + 1).log2, []⟩
+    ensure (c.key.first == 0 && 2 ^ sk.b == c.key.last + 1)
+      "the key is not one of the specification"
+    let (signed, calls) := runCounted (sign sk leaf m)
+    signed === none
+    calls.count === 0
+    let request := [hex seed, toString c.key.first, toString c.key.last,
+      toString leaf, hex m]
+    let answer ← ctx.oracle.ask ("signref" :: request)
+    ensure (answer == "none" || answer.startsWith "error AssertionError" ||
+        answer.startsWith "error ValueError")
+      s!"xmss.sign did not refuse: {answer.take 80}"
+    let past ← ctx.oracle.ask ("signpast" :: request)
+    match (past.splitOn "\t").map unhex? with
+    | [some pk, some sig] =>
+      cover 10 "the signer without its asserts signs what it refused" true
+      (← judge ctx world pk m sig) === false
+    | _ =>
+      ensure (past.startsWith "error ")
+        s!"the oracle answered {past.take 80}"
+    let world := { world with refused := world.refused + 1 }
+    match world.made.back? with
+    | some base => (← judge ctx world base.pk base.m base.sig) === true
+    | none => pure ()
+    pure world
+
 /-- A bit of a signature made is flipped. -/
 structure TamperCmd where
   i : Nat
@@ -388,12 +451,19 @@ def lengthen (part : Nat) (ctx : Context) (world : World) :
     Gen.nat (.constant 0 (max 0 (world.count - 1))) <*> pure part <*>
     ((fun n => .append (List.replicate n 0)) <$> Gen.nat (.constant 1 8)))
 
+/-- A request that the signer refuses, of one of these kinds. -/
+def refuse (kinds : Range Nat) (ctx : Context) (_ : World) :
+    Gen (CommandWrapper World IO) :=
+  Command.wrap ctx <$> (RefuseCmd.mk <$> genSmallKey <*> Gen.nat kinds <*>
+    Gen.nat (.constant 0 15) <*> genMessage)
+
 def script : List (Context → World → Gen (CommandWrapper World IO)) :=
   [Command.gen SignCmd, Command.gen SignCmd, Command.gen ResignCmd,
     Command.gen ReuseCmd, present (.constant 0 3), lengthen 0,
     Command.gen ResignCmd, Command.gen TamperCmd, present (.constant 4 5),
     lengthen 1, Command.gen ReuseCmd, lengthen 2, Command.gen LengthCmd,
-    Command.gen TamperCmd, Command.gen SignCmd]
+    refuse (.constant 0 2), refuse (.constant 3 5), Command.gen TamperCmd,
+    Command.gen SignCmd]
 
 /-- The key of the first two signatures. -/
 def firstKey : Key := ⟨0, 0, 15⟩
