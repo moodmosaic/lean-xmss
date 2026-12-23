@@ -18,6 +18,11 @@
 #     keys <S> <first> <last>
 #     randomizer <P> <root> <e> <m> <R0> <attempts>
 #     prunedpath <seed> <first> <last> <e>   `<pk> <path>` of a pruned key
+#     speckey <seed> <b>             `<P> <prf> <root> <levels>` of keygen at b
+#     keygencost <b>                 `<permutations> <hash calls>` of keygen
+#     shortmessage <seed> <first> <last> <e> <limit> <nonce>
+#                                    `<m> <attempts>`, a search within limit
+#     signref <seed> <first> <last> <e> <m>  `<pk> <sig>` from xmss.sign
 #     sign <seed> <first> <last> <e> <m>     `<pk> <sig>`; `none` when the search ends
 #     signnaive <seed> <first> <last> <e> <m>  `<error type>` or `<pk> <sig>`
 #     verify <pk> <m> <sig>          `<xmss bool> <reference bool>`
@@ -110,6 +115,36 @@ def fast_sign(sk, e, m, skip=0):
         else:
             path.append(surrogate(z, e >> z ^ 1))
     return e.to_bytes(4, "big") + R + b"".join(values) + b"".join(path)
+
+
+def spec_levels(sk, b):
+    """The levels that the specification's key of `b` keeps: those from
+    min(CACHED, b) up, a node and its surrogate from level b on, and the root
+    alone at H."""
+    S, P, prf, root, first, last, levels, surrogate = sk
+    upper = [levels[z] if z < b else [levels[z][0], surrogate(z, 1)]
+             for z in range(min(CACHED, b), H)]
+    return upper + [[root]]
+
+
+def short_message(sk, e, limit, nonce):
+    """A message whose search for a randomizer ends within `limit` attempts,
+    and the attempts it takes.  A search takes 84,000 attempts on average,
+    which the specification over Keccak-f[1600] runs in ten seconds."""
+    S, P, prf, root, first, last, levels, surrogate = sk
+    e4 = xmss.be32(e)
+    for k in range(nonce, nonce + 2 ** 24):
+        tail = k.to_bytes(8, "big")
+        m = common.keccak256(tail) + tail
+        R0 = int.from_bytes(
+            common.keccak256(prf + P + common.FRAME + m + e4)[:N], "big")
+        prefix = P + root + common.FRAME + m + e4
+        for c in range(limit):
+            R = ((R0 + c) % 2 ** (8 * N)).to_bytes(N, "big")
+            d = common.keccak256(R + prefix)
+            if sum(TABLE[b] for b in d[:N]) == T:
+                return m, c + 1
+    raise ValueError("no message has a short search")
 
 
 def parameters():
@@ -273,14 +308,22 @@ print('refused' if not bad else 'accepted ' + ', '.join(bad))
                 else:
                     path.append(surrogate(z, e >> z ^ 1))
             return tohex(pk) + "\t" + strings(path)
-        case ["lowkey", seed]:
-            pk, sk = key_of(unhex(seed), 0, 1023)
-            S, P, prf, root, first, last, levels, surrogate = sk
-            upper = []
-            for z in range(CACHED, H):
-                upper.append([levels[z][0], surrogate(z, 1)])
-            upper.append([root])
-            return "\t".join([tohex(P), tohex(prf), tohex(root), levels_text(upper)])
+        case ["speckey", seed, b]:
+            b = int(b)
+            pk, sk = key_of(unhex(seed), 0, 2 ** b - 1)
+            S, P, prf, root = sk[:4]
+            return "\t".join([tohex(P), tohex(prf), tohex(root),
+                              levels_text(spec_levels(sk, b))])
+        case ["keygencost", b]:
+            return f"{scheme.keygen(int(b))}\t{scheme.keygen_calls(int(b))}"
+        case ["shortmessage", seed, first, last, e, limit, nonce]:
+            pk, sk = key_of(unhex(seed), int(first), int(last))
+            m, attempts = short_message(sk, int(e), int(limit), int(nonce))
+            return tohex(m) + "\t" + str(attempts)
+        case ["signref", seed, first, last, e, m]:
+            pk, sk = key_of(unhex(seed), int(first), int(last))
+            sig = xmss.sign(sk, int(e), unhex(m))
+            return "none" if sig is None else tohex(pk) + "\t" + tohex(sig)
         case ["sign", seed, first, last, e, m]:
             pk, sk = key_of(unhex(seed), int(first), int(last))
             sig = fast_sign(sk, int(e), unhex(m))

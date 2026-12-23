@@ -19,6 +19,7 @@ the hashes of `hashlib` and pycryptodome (`oracle/spec.py`):
 * the trees, the chains and the one-time signature, at any address;
 * the message digest and the randomizer, from any start and any attempt;
 * key derivation, at any range;
+* key generation at a small `b`, and a signature of that key;
 * the verifier, on any bytes and on every known vector;
 * the calls of the permutation, against `scripts/scheme.py`.
 
@@ -278,6 +279,74 @@ def keysFunction (oracle : Oracle) : Property IO := propertyM do
       adrs KEYS ++ S) (N + 32))
     calls.count === 1
     calls.other === 0
+
+/-! ### A pruned key -/
+
+def genSeed32 : Gen (List UInt8) :=
+  Gen.frequency [
+    (1, (List.replicate 32 ·) <$> Gen.integral (.constant 0 3)),
+    (2, genBytesN 32)]
+
+/-- `keygen S b` at a small `b` against `keygen_range(S, 0, 2^b - 1)`: the
+public key, the randomizer's secret and the levels the key keeps, with the
+permutations and hash calls that `scripts/scheme.py` counts.
+
+Then `sign` with that key at one of its leaves against `xmss.sign`, on a
+message that the oracle chose for a search of at most 200 attempts: a search
+takes 84,000 on average, ten seconds of the specification. -/
+def prunedKey (oracle : Oracle) : Property IO := propertyM do
+  let S ← forAllWith hex genSeed32
+  let b ← forAll (Gen.nat (.constant 0 3))
+  let e ← forAll (Gen.nat (.constant 0 (2 ^ b - 1)))
+  let nonce ← forAll (Gen.nat (.constant 0 (2 ^ 32 - 1)))
+  pure do
+    classify "the key of one leaf" (b = 0)
+    classify "the last leaf of the key" (e = 2 ^ b - 1)
+    let ((pk, sk), calls) := runLogged (keygen S (Fin.ofNat (H + 1) b))
+    let answer ← oracle.ask ["speckey", hex S, toString b]
+    match answer.splitOn "\t" with
+    | [P, prf, root, upper] =>
+      sameText "P" (hex sk.P) P
+      sameText "SK.prf" (hex sk.prf) prf
+      sameText "the root" (hex sk.root) root
+      sameText "the public key" (hex pk) (P ++ root)
+      sameText "the levels kept" (levelsText sk.upper) upper
+    | _ => failWith s!"the oracle answered {answer.take 200}"
+    sk.S === S
+    sk.b === b
+    sk.upper.length === H - b + 1
+    let cost ← oracle.ask ["keygencost", toString b]
+    match cost.splitOn "\t" with
+    | [permutations, hashes] =>
+      toString calls.count === permutations
+      toString (paddedInputs calls).length === hashes
+    | _ => failWith s!"the oracle answered {cost}"
+    calls.other === 0
+    let range := ["0", toString (2 ^ b - 1), toString e]
+    let found ← oracle.ask
+      (["shortmessage", hex S] ++ range ++ ["200", toString nonce])
+    match found.splitOn "\t" with
+    | [mText, tries] =>
+      match unhex? mText, tries.toNat? with
+      | some m, some tries =>
+        let reference ← oracle.ask (["signref", hex S] ++ range ++ [hex m])
+        let (signed, signCalls) := runCounted (sign sk e m)
+        match signed with
+        | none => failWith "the specification signs nothing"
+        | some sig =>
+          sameText "the signature" (hex pk ++ "\t" ++ hex sig) reference
+          run (verify pk m sig) === true
+        -- R0, the chains opened at the digits, the 2^b one-time keys under
+        -- the leaf with the nodes above them, and a digest for each attempt.
+        let costs ← oracle.ask ["costs"]
+        let of (name : String) := (costOf costs name).getD 0
+        signCalls.count === of "RANDOMIZER" + of "SECRETS" + T * of "STEP" +
+          2 ^ b * of "WOTS_KEY" + (2 ^ b - 1) * of "NODE" + tries * of "DIGEST"
+        signCalls.other === 0
+        run (sign sk (2 ^ b) m) === none
+        run (sign sk e (m ++ [0])) === none
+      | _, _ => failWith s!"the oracle answered {found.take 200}"
+    | _ => failWith s!"the oracle answered {found.take 200}"
 
 /-! ### The randomizer search -/
 
@@ -639,6 +708,8 @@ def main (args : List String) : IO UInt32 := do
     ("the digest digits at any index", (digitsFunction oracle).withTests cases),
     ("the tree levels and the climb to the root", (merkleAndClimb oracle).withTests cases),
     ("the keys of a seed at any range", (keysFunction oracle).withTests cases),
+    ("a key pruned at a small b and its signature",
+      ((prunedKey oracle).withTests (max 3 (cases / 10))).withShrinkTries 10),
     ("the randomizer search from any start", (randomizerFunction oracle).withTests cases),
     ("the randomizer wraps at the top of its field", (randomizerWrap oracle).withTests 1),
     ("the repository vectors verify", (verifyVectors oracle).withTests 1),
