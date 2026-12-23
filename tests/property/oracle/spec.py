@@ -84,13 +84,16 @@ def key_of(seed, first, last):
     return KEYS[name]
 
 
-def fast_sign(sk, e, m, skip=0):
-    """xmss.sign, or the signature at the (skip+1)-th randomizer that fits."""
+def fast_sign(sk, e, m, skip=0, after=None):
+    """xmss.sign, or the signature at the (skip+1)-th randomizer that fits:
+    counted from R0, or from the one after the randomizer `after`."""
     S, P, prf, root, first, last, levels, surrogate = sk
     if len(m) != MSG_LEN or not (first <= e <= last):
         raise ValueError("sign arguments out of range")
     e4 = xmss.be32(e)
     R0 = int.from_bytes(common.keccak256(prf + P + common.FRAME + m + e4)[:N], "big")
+    if after is not None:
+        R0 = int.from_bytes(after, "big") + 1
     prefix = P + root + common.FRAME + m + e4
     R = None
     d = None
