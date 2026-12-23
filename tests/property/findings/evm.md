@@ -37,9 +37,8 @@ choice (#78), and the driver holds each revert to that false.
   every other reverts.  Lengths whose encoding keeps the 2,596 bytes (a key of
   33 to 64 bytes, a signature of 2,241 to 2,272) are drawn on purpose, since
   only the length words tell them from the canonical call.
-- Every revert returns no data, runs no KECCAK256 and uses the gas of the call
-  with no call data, 188: the verifier checks its call data in one chain with
-  one exit.
+- Every revert returns no data, runs no KECCAK256 and uses 188 gas: the
+  verifier checks its call data in one chain with one exit.
 - A call with any gas: the gas that it uses with gas to spare, up to 200
   less or more, a share of it, and 0, 1, 187, 188 and 189.  With the gas it
   uses, or more, the answer, the gas and every KECCAK256 input are those of
@@ -174,6 +173,22 @@ call that reaches the root to this model, accepted or refused there.  The
 most a codeword costs is at `n0 = 0, n1 = 40, n2 = 0, n3 = 40`: 19,847, and
 20,014 with what the Foundry measure adds, under the 20,200 bound.
 
+Upstream's pull request 64 proves 19,847 gas enough for every call: 184 for
+the checks of the call data and 19,663 for the rest, reached at forty digits
+1 and forty digits 3.  That is the most of the model, at the same codeword.
+No search finds a signature of that codeword, so no call here uses all of it.
+Every call of the driver has one of three costs, each held to the gas:
+
+| Call | Gas |
+| --- | --- |
+| reverts | 188: the 184 of the checks, two PUSH0 and REVERT |
+| decodes, and its digits do not sum to 160 | 468 |
+| decodes and reaches the root | the model, at most 19,847 |
+
+The 188 was read from the first revert of a run before, so the reverts were
+held to one cost and not to this one.  It is written in the driver now, as
+are the 468 and the bound.
+
 The model is also the least gas of such a call, as 188 is of a call that
 reverts: the frame given that much answers, and given one less it is out of
 gas.  A caller that leaves the verifier less sees the call fail with no
@@ -183,6 +198,8 @@ return data, in any call kind, and not an answer of `false`.
 
 - Glamsterdam gas changes (see `README.md` on EIP-8038), and the rules of a
   fork other than Prague.
+- A call that uses all of the 19,847: the codeword of forty digits 1 and
+  forty digits 3.
 - A whole transaction: its intrinsic gas, the floor of EIP-7623 and the cap
   of EIP-7825.
 - Another bytecode in the verifier's place; unlike the leanSPHINCS driver,

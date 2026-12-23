@@ -209,13 +209,31 @@ execution specs. -/
 def callOverhead : Nat := 167
 
 /-- What the driver knows of the verifier before any test: the selector of
-`verify`, the warm-call bound of the Foundry test, and the gas of a call that
-reverts. -/
+`verify` and the warm-call bound of the Foundry test. -/
 structure Verifier where
   oracle : Oracle
   selector : List UInt8
   bound : Nat
-  revertGas : Nat
+
+/-! ### The gas that upstream's proof states
+
+Upstream's pull request 64 proves that 19,847 gas suffices for every call:
+184 for the checks of the call data and 19,663 for the rest, which forty
+digits 1 and forty digits 3 reach.  A call that fails the checks reverts for
+4 more than the 184. -/
+
+def dispatchGas : Nat := 184
+
+def bodyGas : Nat := 19663
+
+def gasBound : Nat := dispatchGas + bodyGas
+
+/-- The gas of a call that reverts: the checks, two PUSH0 and REVERT. -/
+def revertGas : Nat := dispatchGas + 4
+
+/-- The gas of a call whose digits do not sum to 160: it answers false after
+the digest, before any chain. -/
+def digestGas : Nat := 468
 
 /-- Whether the three lengths are those of the scheme. -/
 def Triple.exact (t : Triple) : Bool :=
@@ -224,11 +242,11 @@ def Triple.exact (t : Triple) : Bool :=
 /-- A call that reverted: it returns no data, runs no KECCAK256 and uses the
 gas of every other revert, since the verifier checks its call data in one
 chain with one exit. -/
-def reverted (v : Verifier) (result : Result) : TestT IO Unit := do
+def reverted (result : Result) : TestT IO Unit := do
   result.status === "revert"
   result.output === []
   result.inputs.length === 0
-  result.gas === v.revertGas
+  result.gas === revertGas
 
 /-- The gas of a call that ran to the root, from the digits of its digest:
 each digit 0 saves 21 gas and each digit 1 costs one more. -/
@@ -237,6 +255,18 @@ def rootGas (digest : List UInt8) : Nat :=
     (digest.getD (i / 4) 0).toNat / 4 ^ (3 - i % 4) % 4
   let digits := (List.range V).map digit
   19807 + digits.count 1 - 21 * digits.count 0
+
+-- Forty digits 1 and forty digits 3 are the dearest codeword, and the bound.
+#guard rootGas (List.replicate 20 0x77) = gasBound
+
+/-- The gas of a call is within what is proved enough, and within the bound
+of the Foundry test with what that measure adds. -/
+def withinBounds (v : Verifier) (result : Result) : TestT IO Unit := do
+  ensure (result.gas ≤ gasBound)
+    s!"the call uses {result.gas} gas, and {gasBound} is proved enough"
+  ensure (result.gas + callOverhead ≤ v.bound)
+    s!"the call uses {result.gas + callOverhead} gas, and the bound is \
+      {v.bound}"
 
 /-- The verifier on a triple in the canonical encoding.  For the lengths of
 the scheme it answers `expected`, within the bound; any other length it
@@ -249,10 +279,8 @@ def verifierAnswers (v : Verifier) (t : Triple) (expected : Bool) :
     result.output === word (if expected then 1 else 0)
   else
     expected === false
-    reverted v result
-  ensure (result.gas + callOverhead ≤ v.bound)
-    s!"the call uses {result.gas + callOverhead} gas, and the bound is \
-      {v.bound}"
+    reverted result
+  withinBounds v result
   pure result
 
 /-! ### The verifier's frame under a gas limit and a call kind -/
