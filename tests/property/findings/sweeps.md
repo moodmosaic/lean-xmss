@@ -97,6 +97,35 @@ root.  So no verifier sees this fault, and the command sees it by `P` and by
 the chain values.  `spec-property` sees it too, in the keys of a seed at any
 range.
 
+### Another length
+
+Fault: the verifier does not compare the length of the public key with 40.
+`evm/asm/main.eas` without this line of its chain, assembled by geas v0.3.3
+into `evm/bytecode/leanxmss.hex` (773 bytes):
+
+```
+    %cd_ne_or(0x64, PK_BYTES)               ; [bad]
+```
+
+Both runs fail, in order after 1 sequence and at random after 3, shrunk to
+the one command:
+
+```
+✗ what the keys have signed is what the three verifiers take failed after
+  1 test and 16 shrinks.
+
+  forAll [the key of signature 0 with EvmProperty.Resize.append [0]]
+  executed the key of signature 0 with EvmProperty.Resize.append [0]
+  === failed
+    lhs: "ok"
+    rhs: "revert"
+```
+
+A 41-byte key that ends in zero encodes to the call data of the 40-byte key
+with 41 in its length word, and the faulty verifier answers it.  The
+properties without state see this fault too: the decoder model by the same
+call, and the gas model at once, since the chain is 15 gas shorter.
+
 ## Seeded faults in the hashes and the bytecode
 
 Earlier rounds of this workspace seeded one-line faults in the Lean and
@@ -129,7 +158,7 @@ Three more were found when the suite was brought to upstream `85ea0cc`:
   signature was skipped by its `check`: in 40 random sequences
   (`LEANXMSS_SEED=7 MADHOUSE=1`) none signed again or changed a signature that
   a command had made.  With the whole state returned, 45% of the sequences do,
-  and the scenario asks for 10%.
+  and the scenario asks for 10% that act on such a signature.
 - With that fixed, the first run failed: `signature 0 again at randomizer 3`,
   then the same of the signature it gave, came back as the same bytes.  The
   oracle counted randomizers from `R0`, not from the randomizer of the

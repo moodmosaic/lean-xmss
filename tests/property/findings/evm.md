@@ -58,6 +58,12 @@ choice (#78), and the driver holds each revert to that false.
   neither verifies with the path of the other.  Only `0..=7` and `0..=31` of
   these are leanXMSS keys (`b = 3` and `b = 5`), and upstream says a seed
   makes one key; the others, and the second key itself, are test keys.
+- The key, the message or the signature of a signature made is given another
+  length: bytes dropped from either end, or bytes added.  The specification
+  and the Python reference answer false and the verifier reverts.  Zero bytes
+  added are drawn most: up to 24 after a key or a message and 8 after a
+  signature fall in the padding of the canonical call, so the call data is
+  that of the signature made but for one length word.
 
 ## Gas
 
