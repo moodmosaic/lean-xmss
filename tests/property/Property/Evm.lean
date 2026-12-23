@@ -479,6 +479,12 @@ def main (args : List String) : IO UInt32 := do
     ("a creation leaves the runtime at its address, or nothing",
       (((creationLeavesRuntime v d).withTests cases).withCoverFrom
         long).withShrinkTries 40),
+    ("the library takes the runtime alone for the verifier",
+      (((codeHashChecked v d).withTests cases).withCoverFrom
+        long).withShrinkTries 40),
+    ("a call of an account that delegates to the verifier runs it",
+      (((delegationRunsVerifier v d).withTests cases).withCoverFrom
+        long).withShrinkTries 40),
     ("what the keys have signed is what the three verifiers take",
       signed mode v cases)] select
   pure (if ok then 0 else 1)

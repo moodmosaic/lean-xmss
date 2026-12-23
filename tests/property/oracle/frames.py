@@ -7,8 +7,9 @@
 #                                    A frame of <code> with <gas>, entered
 #                                    directly or through one call kind, as
 #                                    `frame` of evm.py answers.  <code> is
-#                                    `runtime`, or the bytes after the
-#                                    creation bytecode.
+#                                    `runtime`, `delegated` (an account that
+#                                    EIP-7702 delegates to the runtime) or
+#                                    the bytes after the creation bytecode.
 #     create <fork> <how> <suffix> <salt> <gas> <wei> <calldata>
 #                                    A creation by <how>: `tx`, `create`,
 #                                    `create2`, or the last two after
@@ -18,11 +19,21 @@
 #                                    <returned> <code> <hash> <nonce>
 #                                    <balance> <touched>`, then a call of
 #                                    the created account with <calldata>.
+#     hashof <fork> <address> <account> <code>
+#                                    EXTCODEHASH of an account: `absent`,
+#                                    `empty`, `funded`, `code` or `delegated`.
+#     wrapper <fork> <calldata> <address> <account> <code>
+#                                    A call of oracle/Wrapper.sol about such
+#                                    an account: `<status> <output>`.
 
 import dataclasses
 import importlib
+import json
 import os
 import pkgutil
+import shutil
+import subprocess
+import tempfile
 
 import common
 import ethereum.forks
@@ -43,7 +54,9 @@ CALLER = bytes.fromhex("ca" * 20)
 TARGET = bytes.fromhex("c0de" * 10)
 PROXY = bytes.fromhex("0c" * 20)
 FACTORY = bytes.fromhex("fa" * 20)
+WRAPPER = bytes.fromhex("ab" * 20)
 OUTER = bytes.fromhex("0e" * 20)
+EOA = bytes.fromhex("e0a0" * 10)
 GAS = 30_000_000
 RICH = 10**30
 ALL = 2**256 - 1
@@ -52,6 +65,8 @@ KINDS = {"call": 0xf1, "callcode": 0xf2, "delegatecall": 0xf4,
 # What the verifier and the forwarder hold before a frame: one slot each, in
 # storage and in transient storage.
 SLOTS = [(TARGET, 2, 0x5678), (PROXY, 1, 0x1234)]
+# The designator of EIP-7702: the code of an account that delegates.
+DELEGATION = bytes.fromhex("ef0100")
 FIRST = "shanghai"
 
 
@@ -162,7 +177,7 @@ class World:
             "transient_storage": self.transient,
             "blob_versioned_hashes": (), "authorizations": (),
             "index_in_block": Uint(0), "tx_hash": None})
-        warm = {CALLER, TARGET, PROXY, FACTORY, OUTER, target}
+        warm = {CALLER, TARGET, PROXY, FACTORY, WRAPPER, OUTER, EOA, target}
         return build(fork.vm.Message, {
             "block_env": block_env, "tx_env": tx_env,
             "caller": Bytes20(CALLER),
@@ -275,14 +290,19 @@ def frame(fork, subject, kind, data, gas, value):
     by CALL and CALLCODE; DELEGATECALL shows the frame the value of the
     message."""
     world = World(fork)
-    code = CODE
-    if subject != "runtime":
+    callee, code = TARGET, CODE
+    if subject == "delegated":
+        if kind == "direct":
+            return "error a delegation is followed by a call"
+        callee = EOA
+        world.account(EOA, DELEGATION + TARGET, balance=RICH, nonce=0)
+    elif subject != "runtime":
         code = INITCODE + unhex(subject)
     world.account(TARGET, code)
-    entry, entry_code, entry_gas, entry_value = TARGET, code, gas, value
+    entry, entry_code, entry_gas, entry_value = callee, code, gas, value
     forward = b""
     if kind != "direct":
-        forward = forwarder(kind, TARGET, gas, value)
+        forward = forwarder(kind, callee, gas, value)
         entry, entry_code, entry_gas = PROXY, forward, GAS
         entry_value = value if kind == "delegatecall" else 0
     world.account(PROXY, forward, balance=RICH)
@@ -396,6 +416,61 @@ def hash_of(world, address):
     return tohex(bytes(evm.output))
 
 
+def install(world, address, account, code):
+    """The account under test: none, one of no code, or one of some code."""
+    if account == "empty":
+        world.account(address, nonce=0)
+    elif account == "funded":
+        world.account(address, balance=1, nonce=0)
+    elif account == "code":
+        world.account(address, code)
+    elif account == "delegated":
+        world.account(TARGET, CODE)
+        world.account(address, DELEGATION + TARGET, nonce=0)
+    elif account != "absent":
+        raise ValueError("unknown account " + account)
+
+
+WRAPPER_CODE = None
+
+
+def wrapper_code():
+    """The deployed code of oracle/Wrapper.sol, which puts the two checks of
+    evm/src/LeanXmss.sol behind external functions: built by forge, with the
+    sources of evm/src and the settings of evm/foundry.toml."""
+    global WRAPPER_CODE
+    if WRAPPER_CODE is None:
+        forge = shutil.which("forge") or os.path.expanduser(
+            "~/.foundry/bin/forge")
+        evm = os.path.join(common.ROOT, "evm")
+        project = tempfile.mkdtemp(prefix="leanxmss-wrapper-")
+        try:
+            shutil.copytree(os.path.join(evm, "src"),
+                            os.path.join(project, "src"))
+            shutil.copy(os.path.join(common.HERE, "Wrapper.sol"),
+                        os.path.join(project, "src"))
+            shutil.copy(os.path.join(evm, "foundry.toml"), project)
+            subprocess.run([forge, "build", "--root", project], check=True,
+                           capture_output=True)
+            artifact = json.load(open(os.path.join(
+                project, "out", "Wrapper.sol", "Wrapper.json")))
+        finally:
+            shutil.rmtree(project, ignore_errors=True)
+        WRAPPER_CODE = bytes.fromhex(
+            artifact["deployedBytecode"]["object"].removeprefix("0x"))
+    return WRAPPER_CODE
+
+
+def wrapper(fork, data, address, account, code):
+    world = World(fork)
+    install(world, address, account, code)
+    world.account(WRAPPER, wrapper_code())
+    evm = world.run(world.message(WRAPPER, wrapper_code(), data, GAS,
+                                  static=True))
+    called = world.frames[-1]
+    return "\t".join([called.status, tohex(bytes(evm.output))])
+
+
 def answer(words):
     """The answer to a command of this module, or None for another."""
     match words:
@@ -412,4 +487,11 @@ def answer(words):
         case ["create", fork, how, suffix, salt, gas, wei, data]:
             return create(fork, how, unhex(suffix), int(salt), int(gas),
                           int(wei), unhex(data))
+        case ["hashof", fork, address, account, code]:
+            world = World(fork)
+            install(world, unhex(address), account, unhex(code))
+            return hash_of(world, unhex(address))
+        case ["wrapper", fork, data, address, account, code]:
+            return wrapper(fork, unhex(data), unhex(address), account,
+                           unhex(code))
     return None
