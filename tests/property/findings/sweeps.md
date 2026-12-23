@@ -191,6 +191,77 @@ suite is in a block that starts at leaf 0, as is the one of upstream's
 `formal/Statements/Correctness.lean` is stated for every `b`; the build of
 `formal/` was not run with the fault.
 
+## Seeded faults for the specification above the small sizes
+
+The properties that take `keygen`, `merkle`, `spine` and `sign` past
+`b = 3`, height 4 and `b = 11` were run against six faults of
+`formal/Scheme/Spec.lean` that the smaller sizes do not reach, or reach in
+one place.  Each was seeded in place and removed after its run:
+
+```sh
+LEANXMSS_SEED=21 lake exe spec-property 100
+HEDGEHOG_ONLY='keygen whole' LEANXMSS_SEED=32 lake exe slow-property 2
+HEDGEHOG_ONLY='last leaves below' LEANXMSS_SEED=31 lake exe slow-property 2
+```
+
+The range that `P` binds ends at `2^31 - 1` for the whole tree, in `keygen`:
+
+```lean
+    ... ++ be 4 0 ++ be 4 (2 ^ min b 31 - 1) ++ adrs KEYS ++ S) (N + 32)
+```
+
+`keygen derives the keys of the leaves below 2^b` fails at `b = 32`, after 5
+tests and 2 shrinks, on a seed of zeros: `P: the specification gives
+9b7b1066..., Python 0266d605...`.  Every other property of `spec-property`
+passes.
+
+A node index forgets where the leaves start above height 4, in `merkle`:
+
+```lean
+        node (height + 1) (first / 2 ^ min (height + 1) 5 + j) ...
+```
+
+`the tree levels and the climb to the root` fails on a tree of height 6 that
+starts at leaf 64.  The other properties pass: the trees of `the tree above
+drawn leaves` start at leaf 0.
+
+The spine hashes the surrogate before the node:
+
+```lean
+      let up ← treeNode P (z + 1) 0 (s ++ top)
+```
+
+and, apart from it, the surrogate of the last level is that of the level
+below:
+
+```lean
+      let s ← surrogate P S (min z 30)
+```
+
+Each fails `the tree above drawn leaves, to the root`, `the spine from any
+level is the climb of the verifier` and `a key pruned at a small b and its
+signature`, the three that reach the root.
+
+A key keeps its levels from `b` up, also above `CACHED`, in `keygen`:
+
+```lean
+  pure (P ++ root, ⟨S, P, prf, root, b, levels.drop b⟩)
+```
+
+`spec-property 100` passes, since `b` is at most 6 there.  `keygen whole at
+b = 10 and b = 11` fails at `b = 11`: `the levels kept are not those of the
+reference`.
+
+The block of a leaf from `2^31` on is the one `2^31` below it, in `path`:
+
+```lean
+  let first := e % 2 ^ 31 / 2 ^ c * 2 ^ c
+```
+
+`spec-property 100` passes.  `a signature at the last leaves below 2^b, up
+to b = 32` fails at `b = 32`: `the signature at 4294963200: the
+specification gives fffff000d322...`.
+
 ## Seeded faults in the hashes and the bytecode
 
 Earlier rounds of this workspace seeded one-line faults in the Lean and

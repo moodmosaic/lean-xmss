@@ -19,6 +19,13 @@
 #     randomizer <P> <root> <e> <m> <R0> <attempts>
 #     prunedpath <seed> <first> <last> <e>   `<pk> <path>` of a pruned key
 #     speckey <seed> <b>             `<P> <prf> <root> <levels>` of keygen at b
+#     rangekey <seed> <first> <last>  `<P> <prf> <root>` of keygen_range
+#     surrogatetree <P> <S> <b> <leaves>
+#                                    The levels 0 to H above 2^b leaves, as
+#                                    the specification keeps them.
+#     spineclimb <P> <S> <z> <leaf> <lower>
+#                                    The levels z to H above the node that
+#                                    the leaf climbs to by z siblings.
 #     keygencost <b>                 `<permutations> <hash calls>` of keygen
 #     shortmessage <seed> <first> <last> <e> <limit> <nonce>
 #                                    `<m> <attempts>`, a search within limit
@@ -128,6 +135,34 @@ def spec_levels(sk, b):
     upper = [levels[z] if z < b else [levels[z][0], surrogate(z, 1)]
              for z in range(min(CACHED, b), H)]
     return upper + [[root]]
+
+
+def surrogate_of(P, S):
+    """The surrogate of a node, as the function inside xmss.keygen_range."""
+    return lambda z, j: xmss.secrets(
+        P, S, 1, xmss.adrs(xmss.SURROGATE, 0, z, j))[0]
+
+
+def surrogate_tree(P, S, b, leaves):
+    """xmss.merkle above 2^b leaves, to the root, the subtrees beside them
+    surrogates: its levels in the form of the specification, which from level
+    b on has the node at 0 and the surrogate at 1."""
+    surrogate = surrogate_of(P, S)
+    levels = xmss.merkle(P, 0, leaves, H, surrogate)
+    return [levels[z] if z < b else [levels[z][0], surrogate(z, 1)]
+            for z in range(H)] + [levels[H]]
+
+
+def spine_climb(P, S, z, leaf, lower):
+    """The levels z to H that xmss.climb gives above leaf 0: `lower` are its z
+    siblings up to the node at 0 of level z, and the siblings from there on
+    are the surrogates.  The node of a level is the climb by the siblings
+    below it."""
+    surrogate = surrogate_of(P, S)
+    upper = [surrogate(k, 1) for k in range(z, H)]
+    nodes = [xmss.climb(P, leaf, 0, (lower + upper)[:k])
+             for k in range(z, H + 1)]
+    return [[n, s] for n, s in zip(nodes, upper)] + [[nodes[-1]]]
 
 
 def short_message(sk, e, limit, nonce):
@@ -317,6 +352,16 @@ print('refused' if not bad else 'accepted ' + ', '.join(bad))
             S, P, prf, root = sk[:4]
             return "\t".join([tohex(P), tohex(prf), tohex(root),
                               levels_text(spec_levels(sk, b))])
+        case ["rangekey", seed, first, last]:
+            pk, sk = key_of(unhex(seed), int(first), int(last))
+            return "\t".join(map(tohex, sk[1:4]))
+        case ["surrogatetree", P, S, b, leaves]:
+            return levels_text(surrogate_tree(
+                unhex(P), unhex(S), int(b), unhexList_strict(leaves)))
+        case ["spineclimb", P, S, z, leaf, lower]:
+            return levels_text(spine_climb(
+                unhex(P), unhex(S), int(z), unhex(leaf),
+                unhexList_strict(lower)))
         case ["keygencost", b]:
             return f"{scheme.keygen(int(b))}\t{scheme.keygen_calls(int(b))}"
         case ["shortmessage", seed, first, last, e, limit, nonce]:
