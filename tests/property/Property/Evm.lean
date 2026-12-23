@@ -50,16 +50,6 @@ def boundFrom (oracle : Oracle) : IO Nat := do
   | some n => pure n
   | none => throw (IO.userError s!"the oracle gave no bound: {text}")
 
-/-- The gas of the call with no call data, which reverts. -/
-def revertGasFrom (oracle : Oracle) : IO Nat := do
-  let text ← oracle.askIO ["call", "-"]
-  match text.splitOn "\t" with
-  | ["revert", "-", gas, "-"] =>
-    match gas.toNat? with
-    | some n => pure n
-    | none => throw (IO.userError s!"the oracle gave no gas: {text}")
-  | _ => throw (IO.userError s!"the empty call did not revert: {text}")
-
 /-- A call that ran to the root uses the gas its digits give. -/
 def usesRootGas (result : Result) : TestT IO Unit :=
   match result.inputs.head? with
@@ -147,6 +137,7 @@ def answersAsSpec (v : Verifier) : Property IO :=
       let result ← verifierAnswers v t lean
       classify "the verifier reverts" (!t.exact)
       if leanInputs.length = acceptingHashes then usesRootGas result
+      if leanInputs.length = digestHashes then result.gas === digestGas
       ensure (result.inputs == leanInputs)
         s!"the verifier hashes other inputs than the specification: {result.inputs.length} against \
           {leanInputs.length}"
@@ -275,7 +266,6 @@ def abiModel (v : Verifier) : Property IO :=
   propertyM do
     let oracle := v.oracle
     let selector := v.selector
-    let bound := v.bound
     let index ← forAll (Gen.nat (.constant 0 2))
     let change ← forAll genAbiChange
     pure do
@@ -312,15 +302,14 @@ def abiModel (v : Verifier) : Property IO :=
           if answer = "revert" then
             let result ← if wei = 0 then callVerifier oracle calldata
               else callWithValue oracle calldata wei
-            reverted v result
+            reverted result
           else
             match answer.splitOn "\t" with
             | ["ok", expected] =>
               let result ← callVerifier oracle calldata
               result.status === "ok"
               result.output === word (if expected = "true" then 1 else 0)
-              ensure (result.gas + callOverhead ≤ bound)
-                s!"the call uses {result.gas + callOverhead} gas, and the bound is {bound}"
+              withinBounds v result
               classify "the call is accepted" (expected = "true")
               classify "the call is refused" (expected = "false")
             | _ => failWith s!"the oracle answered {answer.take 200}"
@@ -391,7 +380,7 @@ def callKinds (v : Verifier) : Property IO :=
         -- CALL and CALLCODE add a stipend to the gas of a call with value,
         -- so these frames are given gas to spare.
         let frame ← runFrame oracle kind calldata (GasLimit.ample.of 0) wei
-        reverted v frame.result
+        reverted frame.result
         frame.flag === some 0
         frame.returned === []
       else
@@ -446,7 +435,7 @@ def main (args : List String) : IO UInt32 := do
   let some selector := unhex? (← oracle.askIO ["selector"])
     | throw (IO.userError "the oracle gave no selector")
   let bound ← boundFrom oracle
-  let v : Verifier := ⟨oracle, selector, bound, ← revertGasFrom oracle⟩
+  let v : Verifier := ⟨oracle, selector, bound⟩
   let d ← Deployment.load oracle
   let mode ← Mode.fromEnv
   let long := 300

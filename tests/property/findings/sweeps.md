@@ -448,6 +448,36 @@ The property of the delegation was run against the two bytecode faults of
 storage it fails with `the call changed: slots`, and under the guard on the
 gas with `the verifier ran GAS`.
 
+## Seeded faults for the gas of a call
+
+```sh
+HEDGEHOG_ONLY='hash by hash,decoder model' LEANXMSS_SEED=54 \
+  lake exe evm-property 100
+```
+
+Every revert costs 4 gas more: `push 0` and `pop` before the two pushes of
+the revert.
+
+```
+✗ the verifier answers as the specification, hash by hash failed after 2
+  tests and 9 shrinks.
+
+  lhs: 192
+  rhs: 188
+```
+
+The property of the decoder model fails the same way, and the vectors pass.
+Before, the gas of a revert was read from the first one of a run, and this
+verifier passed all three.
+
+The switch in storage, which costs a cold SLOAD, fails all three: `the call
+uses 21852 gas, and 19847 is proved enough`.
+
+The length of the key is not compared, the fault of "Another length" above:
+every call is 15 gas cheaper.  The property of the decoder model now fails
+on its first revert, `lhs: 173, rhs: 188`, before a call of another length is
+drawn.
+
 ## Seeded faults in the hashes and the bytecode
 
 Earlier rounds of this workspace seeded one-line faults in the Lean and
