@@ -121,7 +121,11 @@ So do two more, tried on `85ea0cc`, and with them the self-test
 
 The five have one cause.  The checks of the repository hold `verify` to a
 vector and nothing to what only the signer computes: there is no vector of
-`keygen_range` or of `sign`.
+`keygen_range` or of `sign`.  Upstream pull request #74, open at `85ea0cc`,
+pins the tag and the six address types in `scripts/check.py` and holds
+`keygen_range(seed, 0, 0)` to a vector.  At its head `13b2945` the script
+fails on the first four changes and passes on the fifth: the input of `R0`
+needs a vector of `sign`.
 
 The Python signer then derives a different `P || SK.prf` (or different
 surrogates and paths) from the specification and the vectors, and no check
