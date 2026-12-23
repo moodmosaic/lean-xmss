@@ -168,7 +168,7 @@ end SlowProperty
 
 open SlowProperty in
 def main (args : List String) : IO UInt32 := do
-  let cases := casesOf args
+  let cases := casesOf args 1
   let select ← Selection.fromEnv
   let seed ← seedNumber
   let oracle ← Oracle.start "spec"
