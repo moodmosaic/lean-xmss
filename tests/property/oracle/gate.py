@@ -9,6 +9,9 @@
 #     mutationnames                   `<kind>:<name>` of each change below.
 #     mutate <name>                   `caught` or `same`, after that change.
 #     absent                          The changes that find no text, or `-`.
+#     figurenames                     `<kind>:<name>` of each figure below.
+#     figure <name>                   `<figure> <bytes>`: what a README says
+#                                     and how long the file is.
 #
 # The copy is made once, in a temporary directory, and every change is undone
 # after the check is run.
@@ -31,6 +34,35 @@ for name in ("formal", "scripts", "evm"):
                     ignore=lambda _, names: SKIP & set(names), symlinks=True)
 for name in ("README.md",):
     shutil.copy2(os.path.join(ROOT, name), os.path.join(COPY, name))
+
+
+# A figure is a path, a pattern whose group is a number of bytes, and the
+# file of hex digits that it counts.
+FIGURES = {
+    "held": {
+        "runtime length in README.md": (
+            "README.md", r"EVM runtime +\| ([0-9,]+) B", "leanxmss.hex"),
+        "initcode length in README.md": (
+            "README.md", r"\(([0-9,]+) B initcode", "leanxmss_initcode.hex"),
+        "runtime length in evm/README.md": (
+            "evm/README.md", r"runtime bytecode \(`([0-9,]+)` bytes",
+            "leanxmss.hex"),
+    },
+    "stale": {
+        "initcode length in evm/README.md": (
+            "evm/README.md", r"Creation bytecode \(`([0-9,]+)` bytes",
+            "leanxmss_initcode.hex"),
+    },
+}
+
+
+def figure_of(path, pattern, name):
+    """The figure that a README gives and the bytes of the file, or none."""
+    found = re.search(pattern, open(os.path.join(COPY, path)).read())
+    code = open(os.path.join(COPY, "evm", "bytecode", name)).read().strip()
+    if found is None:
+        return None
+    return found.group(1).replace(",", ""), str(len(bytes.fromhex(code)))
 
 
 def bump(match):
@@ -145,7 +177,19 @@ def answer(words):
             names = [name for items in REPLACEMENTS.values()
                      for name, change in items.items()
                      if change_of(*change)[1] is None]
+            names += [name for items in FIGURES.values()
+                      for name, figure in items.items()
+                      if figure_of(*figure) is None]
             return ", ".join(names) or "-"
+        case ["figurenames"]:
+            return "\t".join(f"{kind}:{name}"
+                             for kind, items in FIGURES.items()
+                             for name in items)
+        case ["figure", name]:
+            for items in FIGURES.values():
+                if name in items:
+                    return "\t".join(figure_of(*items[name]))
+            return "error unknown figure"
         case ["mutate", name]:
             for kind, items in REPLACEMENTS.items():
                 if name in items:

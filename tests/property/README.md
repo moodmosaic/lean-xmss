@@ -13,7 +13,7 @@ repository's own checks.
 | `hash-property` | `Scheme/Keccak.lean`, `Scheme/Shake.lean` | hashlib, pycryptodome, FIPS 202 |
 | `spec-property` | each function of `Scheme/Spec.lean`, its search and its costs | `evm/xmss.py`; `scripts/scheme.py` |
 | `evm-property` | the answer or the revert, every KECCAK256 input and the gas of `evm/bytecode/leanxmss.hex` | `Spec.verify`, `evm/xmss.py`, a decoder model |
-| `gate-property` | `scripts/check.py` on this tree and on one-change copies | a change of one file |
+| `gate-property` | `scripts/check.py` on this tree and on one-change copies; the bytecode lengths in the READMEs | a change of one file; the bytecode files |
 | `slow-property` | whole signatures of the 1,024-leaf pruned key at leaves 0, 235, 1023, and of a 2,048-leaf key at a leaf from 1024 on | `evm/xmss.py`, the repository vector |
 
 The EVM driver also runs the stateful scenario of
@@ -83,9 +83,11 @@ they are asked.
 | 4 | `adrs` fields past their width truncate in Lean and raise in Python | [spec.md](findings/spec.md) |
 | 5 | `scripts/check.py` does not pin `xmss.py`'s `TAG`, `KEYS` or `SURROGATE`; changing them leaves its checks green | [gate.md](findings/gate.md) |
 | 6 | `scripts/check.py` does not check the README runtime figure | [gate.md](findings/gate.md) |
+| 7 | `evm/README.md` gives the creation bytecode as 923 bytes; the file is 798 | [gate.md](findings/gate.md) |
 
-Findings 1 to 4 and 6 are properties in groups that must fail; finding 5 is
-one property per mutation there.  All six stand on upstream `85ea0cc`.  The
+Findings 1 to 4, 6 and 7 are properties in groups that must fail; finding 5 is
+one property per mutation there.  The first six were recorded on `82b7ec6` and
+stand on upstream `85ea0cc`; the seventh came with the 780-byte runtime.  The
 EVM driver found no disagreement, on the vectors, on generated signatures and
 mutations, on every KECCAK256 input, on the ABI decoder model, or on gas.
 [evm.md](findings/evm.md) lists what it holds; [sweeps.md](findings/sweeps.md)
