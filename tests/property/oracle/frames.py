@@ -25,6 +25,11 @@
 #     wrapper <fork> <calldata> <address> <account> <code>
 #                                    A call of oracle/Wrapper.sol about such
 #                                    an account: `<status> <output>`.
+#     forward <fork> <kind> <calldata> <before> <warm|cold>
+#                                    A forwarder with <before> gas at its
+#                                    call, which asks for all gas: `<before>
+#                                    <gas of the frame> <status> <output>
+#                                    <used> <hash inputs> <error>`.
 
 import dataclasses
 import importlib
@@ -62,6 +67,7 @@ RICH = 10**30
 ALL = 2**256 - 1
 KINDS = {"call": 0xf1, "callcode": 0xf2, "delegatecall": 0xf4,
          "staticcall": 0xfa}
+CALLS = {"CALL", "CALLCODE", "DELEGATECALL", "STATICCALL"}
 # What the verifier and the forwarder hold before a frame: one slot each, in
 # storage and in transient storage.
 SLOTS = [(TARGET, 2, 0x5678), (PROXY, 1, 0x1234)]
@@ -132,7 +138,7 @@ class World:
             self.transient = self.fork.state.TransientStorage()
         self.account(CALLER, balance=RICH, nonce=0)
         self.inputs, self.frames, self.created = [], [], []
-        self.opcodes = {}
+        self.opcodes, self.before = {}, []
 
     def account(self, address, code=b"", balance=0, nonce=1):
         account = self.fork.types.Account(Uint(nonce), U256(balance), code)
@@ -161,7 +167,7 @@ class World:
                 int(account.balance))
 
     def message(self, target, code, data, gas, value=0, static=False,
-                create=False):
+                cold=(), create=False):
         fork = self.fork
         block_env = build(fork.vm.BlockEnvironment, {
             "chain_id": U64(1), "state": self.state,
@@ -187,7 +193,8 @@ class World:
             "code_address": None if create else Bytes20(target),
             "code": code, "depth": Uint(0),
             "should_transfer_value": value > 0, "is_static": static,
-            "accessed_addresses": {Bytes20(address) for address in warm},
+            "accessed_addresses": {
+                Bytes20(address) for address in warm - set(cold)},
             "accessed_storage_keys": set(), "disable_precompiles": False,
             "parent_evm": None})
 
@@ -204,8 +211,8 @@ class World:
                      status, error, bytes(evm.output), marks(evm))
 
     def run(self, message, create=False):
-        """Run a message and keep every frame, every KECCAK256 input and the
-        instructions of each code."""
+        """Run a message and keep every frame, every KECCAK256 input, the
+        instructions of each code and the gas at each call."""
         fork = self.fork
         real_keccak = fork.keccak.keccak256
         real_message = fork.interpreter.process_message
@@ -227,8 +234,10 @@ class World:
 
         def tracing(evm, event, *args, **kwargs):
             if isinstance(event, ethereum.trace.OpStart):
-                self.opcodes.setdefault(bytes(evm.code), set()).add(
-                    event.op.name)
+                name = event.op.name
+                self.opcodes.setdefault(bytes(evm.code), set()).add(name)
+                if name in CALLS:
+                    self.before.append(int(evm.gas_left))
 
         fork.keccak.keccak256 = logging
         fork.interpreter.process_message = messaging
@@ -471,6 +480,32 @@ def wrapper(fork, data, address, account, code):
     return "\t".join([called.status, tohex(bytes(evm.output))])
 
 
+def forward(fork, kind, data, before, access):
+    """A forwarder that has `before` gas left at its call of the verifier
+    and asks for all gas, with the verifier's address warm or cold."""
+    cold = () if access == "warm" else (TARGET,)
+    code = forwarder(kind, TARGET, ALL, 0)
+
+    def run(gas):
+        world = World(fork)
+        world.account(TARGET, CODE)
+        world.account(PROXY, code)
+        world.run(world.message(PROXY, code, data, gas, cold=cold))
+        return world
+
+    # What the forwarder spends before its call does not depend on its gas.
+    spent = GAS - run(GAS).before[0]
+    world = run(before + spent)
+    inner = [frame for frame in world.frames if frame.code == CODE]
+    if len(inner) != 1 or len(world.before) != 1:
+        return f"error the verifier ran in {len(inner)} frames"
+    inner = inner[0]
+    return "\t".join([
+        str(world.before[0]), str(inner.gas), inner.status,
+        tohex(inner.output), str(inner.used), join(world.inputs),
+        inner.error])
+
+
 def answer(words):
     """The answer to a command of this module, or None for another."""
     match words:
@@ -494,4 +529,8 @@ def answer(words):
         case ["wrapper", fork, data, address, account, code]:
             return wrapper(fork, unhex(data), unhex(address), account,
                            unhex(code))
+        case ["forward", fork, kind, data, before, access]:
+            if kind not in KINDS or access not in ("warm", "cold"):
+                return "error unknown call kind or access"
+            return forward(fork, kind, unhex(data), int(before), access)
     return None
