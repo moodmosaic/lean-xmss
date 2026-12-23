@@ -49,7 +49,7 @@ choice (#78), and the driver holds each revert to that false.
   114 hashes and fails at the return.  At no gas does the verifier answer
   otherwise.
 - A call through CALL, STATICCALL, DELEGATECALL and CALLCODE, made by a
-  forwarder (`forwarder` of `oracle/evm.py`) that asks an amount of gas for
+  forwarder (`forwarder` of `oracle/frames.py`) that asks an amount of gas for
   it.  The verifier's frame is that of the direct call, for the answer, the
   gas and every KECCAK256 input, and with less gas than that it is out of
   gas.  The forwarder reads the flag and the return data of that frame.  A
@@ -96,6 +96,39 @@ choice (#78), and the driver holds each revert to that false.
   all but leaf `2^32`, and all three verifiers refuse what it signs.  After
   the refusal the last signature made still verifies.
 
+## Creation
+
+`evm/bytecode/leanxmss_initcode.hex` is 18 bytes of constructor and then the
+runtime.  Upstream's pull request 64 proves, on the EVM model of EthLib, that
+with no value it returns the runtime for 182 gas, that with value it reverts
+with no output for 20 gas, and that both keep the state and the substate.
+
+- The files agree: the creation bytecode ends with the 780 bytes of the
+  runtime, and `RUNTIME_CODEHASH` of `evm/src/LeanXmss.sol` is the Keccak-256
+  of the runtime, as `formal/` computes it.
+- The creation bytecode as the code of a frame, at every fork from Shanghai
+  on, entered directly and through each call kind, half of the time with up
+  to 40 bytes after it.  With no value and 182 gas it returns the runtime
+  byte for byte and uses 182; with 181 it is out of gas.  With value it
+  reverts with no output for 20 gas, and with 19 it is out of gas.  It hashes
+  nothing and changes nothing, and under a STATICCALL it runs as under any
+  call.  Bytes after it change nothing.
+- A creation by a transaction, by CREATE and by CREATE2, with a salt at an
+  end of its 256 bits or anywhere in them.  With 156,182 gas, 182 and 200 for
+  each byte of the runtime, the account at the address holds the runtime: its
+  code hash is `RUNTIME_CODEHASH`, its nonce 1 and its balance zero.  The
+  address is the one that Lean derives, from the creator and its nonce or,
+  under CREATE2, from the salt and the Keccak-256 of the creation code with
+  the bytes after it.  A call of the account gives the answer, the gas and
+  every KECCAK256 input of the verifier that the other properties call.
+- With 156,181 gas the creation is out of gas at the deposit, with less than
+  182 in the constructor, and with value it reverts: no account is made, and
+  the factory reads zero.  A factory that a STATICCALL entered fails before
+  any creation, with `WriteInStaticContext`.
+
+The creation of a transaction is run as its message (`process_create_message`
+at depth 0).  The intrinsic gas of the transaction is not counted.
+
 ## Gas
 
 The verifier's callee gas in EELS fits the exact linear model
@@ -115,9 +148,10 @@ return data, in any call kind, and not an answer of `false`.
 
 ## Not covered
 
-- The constructor, CREATE2 and the Solidity wrapper, which `forge test`
-  checks.
+- The Solidity wrapper, which `forge test` checks.
 - Glamsterdam gas changes (see `README.md` on EIP-8038), and the rules of a
   fork other than Prague.
+- A whole transaction: its intrinsic gas, the floor of EIP-7623 and the cap
+  of EIP-7825.
 - Another bytecode in the verifier's place; unlike the leanSPHINCS driver,
   there is no `LEANXMSS_VERIFIER_RUNTIME` override yet.

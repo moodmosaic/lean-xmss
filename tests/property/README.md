@@ -56,7 +56,7 @@ lake exe gate-property
 lake exe slow-property      # 1 case of each, minutes
 ```
 
-The EVM oracle reads `evm/bytecode/leanxmss.hex`; it needs no `forge build`.
+The EVM oracle reads the two files of `evm/bytecode/`; it needs no forge.
 `gate-property` runs `scripts/check.py`, which runs `make -C evm check`; that
 needs the pinned geas binary from `make build` (or Go to install it).
 
@@ -107,7 +107,6 @@ lists the mutation controls.
   blocks between the second and the last four are not signed in.  The Python
   signer and the verifier are tested at any leaf.
 - `merkle` heights above 8.
-- The constructor, CREATE2 and the Solidity wrapper; `make -C evm test`
-  covers them.
+- The Solidity wrapper; `make -C evm test` covers it.
 - Glamsterdam gas changes, and the full `lake build` of `formal/`.
 - The residual proof and security questions of `audit/audit-scope.md`.

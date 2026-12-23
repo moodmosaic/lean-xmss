@@ -338,6 +338,74 @@ takes a call over the 20,200 bound, and the guard adds 21 gas to the model
 of the digits.  With gas to spare and no caller in between, the answer and
 the hashes of both are those of the verifier.
 
+## Seeded faults for the creation
+
+Each fault was put in an upstream file, the properties named were run, and
+the file was restored.  A fault of a bytecode file is an assembly by geas of
+`evm/asm/` with the change shown; the hex file is replaced and `asm/` is not
+touched.
+
+```sh
+HEDGEHOG_ONLY='code hash of the library,as a frame,leaves the runtime' \
+  LEANXMSS_SEED=51 lake exe evm-property 100
+```
+
+The constructor does not look at the value: in `ctor.eas`, `push 0` for
+`callvalue`, the same gas.
+
+```
+✗ the creation bytecode as a frame returns the runtime failed after 4 tests
+  and 3 shrinks.
+
+  forAll "shanghai"
+  forAll ("direct", 1)
+  forAll EvmProperty.GasLimit.exact
+  20 gas, halt OutOfGasError
+  lhs: "halt"
+  rhs: "revert"
+
+✗ a creation leaves the runtime at its address, or nothing failed after 86
+  tests and 12 shrinks.
+
+  forAll "tx"
+  forAll 1
+  20 gas of 20: halt OutOfGasError
+```
+
+The constructor returns the runtime without its last byte: `push len(code) -
+1`.
+
+```
+✗ the creation bytecode as a frame returns the runtime failed after 1 test
+  and 2 shrinks.
+
+  182 gas, ok -
+  the code returned: the execution specs give 345f3560e01c63de8f50a1...
+
+✗ a creation leaves the runtime at its address, or nothing failed after 3
+  tests and 13 shrinks.
+
+  156182 gas of 156182: ok -
+  lhs: 155982
+  rhs: 156182
+```
+
+`make -C evm check` refuses both hex files as out of date, since `asm/` is
+unchanged.
+
+The library holds another hash: one digit of `RUNTIME_CODEHASH` changed.
+
+```
+✗ the bytecode files and the code hash of the library agree failed after 1
+  test and 0 shrinks.
+
+  LeanXmss.sol holds d3ac6a27159b..., and the Keccak-256 of the runtime is
+  d3ac6a26159b...
+```
+
+The property of the creations fails with it, at `the code hash`, and so does
+`scripts/check.py`.
+
 ## Seeded faults in the hashes and the bytecode
 
 Earlier rounds of this workspace seeded one-line faults in the Lean and
