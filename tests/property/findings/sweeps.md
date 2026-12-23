@@ -159,6 +159,38 @@ after the last of the key, leaf `2^32 - 1`, and the message one byte short,
 one byte long and empty.  Leaf `2^32` does not fit the four bytes of the
 index and raises `OverflowError`.
 
+## A seeded fault for the second block of the signer
+
+`slow-property` signs with a key of 2,048 leaves at a leaf index from 1024
+on.  It was run against one fault in `path` of `formal/Scheme/Spec.lean`,
+seeded in place and removed after the run: the index of a sibling in the
+levels rebuilt, without the start of the block.
+
+```lean
+    if z < c then (lower.getD z []).getD ((e / 2 ^ z).xor 1) []
+```
+
+```sh
+HEDGEHOG_ONLY='second block' LEANXMSS_SEED=11 lake exe slow-property 1
+```
+
+```
+✗ a signature in the second block of a key of 2,048 leaves failed after
+  1 test and 0 shrinks.
+
+  forAll a385b0ab...8a782a27
+  forAll 1255
+  forAll 3837077295
+  the signature at 1255: the specification gives be401caf...
+```
+
+With this fault `spec-property 100` passes, and so does the other property of
+`slow-property`: every other signature that the specification makes in this
+suite is in a block that starts at leaf 0, as is the one of upstream's
+`#guard`s, at 235.  The theorem `correctness` of
+`formal/Statements/Correctness.lean` is stated for every `b`; the build of
+`formal/` was not run with the fault.
+
 ## Seeded faults in the hashes and the bytecode
 
 Earlier rounds of this workspace seeded one-line faults in the Lean and

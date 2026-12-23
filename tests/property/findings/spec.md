@@ -145,6 +145,9 @@ No disagreement was found between the specification and `evm/xmss.py` on:
   field and the off-by-one between `attempts = 5` and `attempts = 6`;
 - `sign` at leaves 0, 235 and 1023 of the pruned key over `0..=1023`, against
   the Python signer and the repository vector (`slow-property`);
+- `sign` at a leaf from 1024 on of the key over `0..=2047`, where the block
+  of one-time keys that the signer rebuilds does not start at leaf 0, against
+  the Python signer (`slow-property`);
 - the verifier on the repository vectors, random mutations, digit sums off by
   one and a root one bit away;
 - the permutation costs of verification (126 permutations, 114 Keccak-256

@@ -14,7 +14,7 @@ repository's own checks.
 | `spec-property` | each function of `Scheme/Spec.lean`, its search and its costs | `evm/xmss.py`; `scripts/scheme.py` |
 | `evm-property` | the answer or the revert, every KECCAK256 input and the gas of `evm/bytecode/leanxmss.hex` | `Spec.verify`, `evm/xmss.py`, a decoder model |
 | `gate-property` | `scripts/check.py` on this tree and on one-change copies | a change of one file |
-| `slow-property` | whole signatures of the 1,024-leaf pruned key at leaves 0, 235, 1023 | `evm/xmss.py`, the repository vector |
+| `slow-property` | whole signatures of the 1,024-leaf pruned key at leaves 0, 235, 1023, and of a 2,048-leaf key at a leaf from 1024 on | `evm/xmss.py`, the repository vector |
 
 The EVM driver also runs the stateful scenario of
 `Property/Evm/Game.lean` (a key over leaves `0..=15` signs fresh leaves, signs
@@ -94,9 +94,11 @@ lists the mutation controls.
 ## Not covered
 
 - Key generation in Lean above `b = 3`: `keygen` runs for `b` from 0 to 3,
-  and `slow-property` takes the levels of the key of `b = 10` from the oracle.
-- Signing at leaves whose `CACHED = 10` block does not start at 0 in Lean;
-  the Python signer and the verifier are tested there.
+  and `slow-property` takes the levels of the keys of `b = 10` and `b = 11`
+  from the oracle.
+- Signing in Lean above `b = 11`, or in a `CACHED = 10` block after the
+  second: `slow-property` signs in the block from leaf 1024 of a key of
+  `b = 11`.  The Python signer and the verifier are tested at any leaf.
 - `merkle` heights above 4.
 - The constructor, CREATE2 and the Solidity wrapper; `make -C evm test`
   covers them.
