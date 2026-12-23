@@ -185,6 +185,7 @@ inductive AbiChange where
   | wrongLengths (pkLen mLen sigLen : Nat)
   | selector (pos : Nat) (value : UInt8)
   | value (wei : Nat)
+  | reordered
   deriving Repr
 
 def genAbiChange : Gen AbiChange := do
@@ -225,7 +226,9 @@ def genAbiChange : Gen AbiChange := do
     (1, do
       let pos ← Gen.nat (.constant 0 3)
       pure (.selector pos nonzero)),
-    (1, .value <$> Gen.choice [pure 1, pure (10 ^ 18), Gen.nat (.exponential 2 (2 ^ 64 - 1))])]
+    (1, .value <$> Gen.choice [
+      pure 1, pure (10 ^ 18), Gen.nat (.exponential 2 (2 ^ 64 - 1))]),
+    (1, pure .reordered)]
 
 def applyAbiChange (selector : List UInt8) (t : Triple) : AbiChange → List UInt8 × Nat
   | .clean => (encodeCanonical selector t, 0)
@@ -259,6 +262,11 @@ def applyAbiChange (selector : List UInt8) (t : Triple) : AbiChange → List UIn
     let cd := encodeCanonical selector t
     (cd.take pos ++ [value] ++ cd.drop (pos + 1), 0)
   | .value wei => (encodeCanonical selector t, wei)
+  | .reordered =>
+    -- The tail of the key after the tail of the message, and the two offsets
+    -- exchanged with them: a decoder that follows the offsets reads `t`.
+    let cd := encodeCanonical selector ⟨t.m, t.pk, t.sig⟩
+    (selector ++ word 0xc0 ++ word 0x60 ++ cd.drop 68, 0)
 where
   intAt (bytes : List UInt8) (start : Nat) : Nat := toNat ((bytes.drop start).take 32)
 
@@ -298,7 +306,20 @@ def abiModel (v : Verifier) : Property IO :=
                 (pkLen, mLen, sigLen) != (2 * N, MSG_LEN, SIG))
           | .selector .. => label "a byte of the selector changed"
           | .value _ => label "a call with value"
+          | .reordered =>
+            label "the tails of the key and the message exchanged"
           classify "the call reverts" (answer = "revert")
+          -- The model states the checks of the code.  Upstream proves them to
+          -- take exactly the ABI encoding of a key and a message of 40 bytes
+          -- and a signature of 2,264: the encoder of this suite says so too.
+          let part (start count : Nat) := (calldata.drop start).take count
+          let read : Triple := ⟨part 0x84 40, part 0xe4 40, part 0x144 2264⟩
+          let encoded :=
+            read.exact && calldata == encodeCanonical selector read
+          ensure ((answer != "revert") == (encoded && wei == 0))
+            s!"the decoder model answers {(answer.splitOn "\t").head!}, and \
+              the call data is {if encoded then "" else "not "}the encoding \
+              of what it holds"
           if answer = "revert" then
             let result ← if wei = 0 then callVerifier oracle calldata
               else callWithValue oracle calldata wei
@@ -314,6 +335,49 @@ def abiModel (v : Verifier) : Property IO :=
               classify "the call is refused" (expected = "false")
             | _ => failWith s!"the oracle answered {answer.take 200}"
         | _, _, _ => failWith s!"the oracle answered {vectorText.take 200}"
+      | _ => failWith s!"the oracle answered {vectorText.take 200}"
+
+/-- The bytes of the canonical call data that belong to none of the three
+arguments: the selector, the offsets, the lengths and the padding. -/
+def outsideArguments : List Nat :=
+  List.range 0x84 ++ List.range' 0xac 56 ++ List.range' 0x10c 56 ++
+    List.range' 0xa1c 8
+
+/-- The first and the last byte of each argument. -/
+def argumentEnds : List Nat := [0x84, 0xab, 0xe4, 0x10b, 0x144, 0xa1b]
+
+/-- Every bit of the canonical call data outside the three arguments, 2,016
+of them: with that one bit changed the call reverts.  At the first and the
+last byte of each argument a changed bit is a call that decodes, and it is
+answered.  So is no call one byte shorter or longer. -/
+def everyBitOutside (v : Verifier) : Property IO :=
+  propertyM do
+    pure do
+      let oracle := v.oracle
+      let vectorText ← oracle.ask ["formalvector", "0"]
+      match (vectorText.splitOn "\t").drop 1 |>.mapM unhex? with
+      | some [pk, m, sig] =>
+        let calldata := encodeCanonical v.selector ⟨pk, m, sig⟩
+        calldata.length === 2596
+        outsideArguments.length === 252
+        (← callVerifier oracle calldata).output === word 1
+        let flipped (pos bit : Nat) :=
+          callVerifier oracle (calldata.modify pos (· ^^^ (1 <<< bit.toUInt8)))
+        for pos in outsideArguments do
+          for bit in List.range 8 do
+            let result ← flipped pos bit
+            unless result.status == "revert" && result.gas == revertGas &&
+                result.output.isEmpty && result.inputs.isEmpty do
+              failWith s!"with bit {bit} of byte {pos} changed the call gives \
+                {result.status} {hex result.output} for {result.gas} gas"
+        for pos in argumentEnds do
+          for bit in List.range 8 do
+            let result ← flipped pos bit
+            unless result.status == "ok" && result.output == word 0 do
+              failWith s!"with bit {bit} of byte {pos} changed the call gives \
+                {result.status} {hex result.output}"
+        reverted (← callVerifier oracle calldata.dropLast)
+        reverted (← callVerifier oracle (calldata ++ [0]))
       | _ => failWith s!"the oracle answered {vectorText.take 200}"
 
 /-! ### The gas of the call and the kind of the call
@@ -451,6 +515,8 @@ def main (args : List String) : IO UInt32 := do
         (max 25 (long / 4))).withShrinkTries 40),
     ("call data in the canonical and other encodings, against the decoder model",
       (((abiModel v).withTests cases).withCoverFrom long).withShrinkTries 40),
+    ("one bit changed outside the three arguments, and the call reverts",
+      (everyBitOutside v).withTests 1),
     ("with any gas the verifier answers as with gas to spare, or runs out",
       (((gasLimited v).withTests cases).withCoverFrom long).withShrinkTries
         40),

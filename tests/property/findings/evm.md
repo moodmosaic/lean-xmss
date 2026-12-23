@@ -201,6 +201,26 @@ nor the state gas meter of EIP-8037 runs here.  Upstream's pull request 64
 states its main theorem from Shanghai on, and at Glamsterdam for the rules
 that EthLib holds, on its one gas counter; nothing here speaks to that part.
 
+## Call data
+
+Upstream's pull request 64 proves that call data decodes exactly when it is
+the ABI encoding of a key and a message of 40 bytes and a signature of 2,264
+(`decode_eq_some`).  The decoder model of `oracle/evm.py` states the checks
+of the code, field by field.
+
+- For every call drawn, the model answers exactly when the call data is the
+  encoding, by the ABI encoder of this suite in Lean, of the three arguments
+  that stand at their places in it, and they have the three lengths.
+- Every bit of the canonical call data outside the three arguments is
+  changed alone: the 4 bytes of the selector, the three offsets, the three
+  lengths and the 56 bytes of padding, 2,016 bits.  Each call reverts.  A
+  changed bit in the first or the last byte of an argument is a call that
+  decodes, and it is answered false.  A call one byte shorter or longer
+  reverts.
+- The tails of the key and the message are exchanged, and their offsets with
+  them.  A decoder that follows the offsets reads the same three arguments;
+  the verifier reverts, as it does on a gap before the tails.
+
 ## Gas
 
 The verifier's callee gas in EELS fits the exact linear model
