@@ -274,13 +274,9 @@ structure Frame where
   /-- The instructions that the frame ran, by name. -/
   opcodes : List String
 
-/-- The verifier's frame with `gas`: for the kind `direct` the message
-itself, else the call of that kind that a forwarder makes.  `wei` goes with
-the message, and from the forwarder with CALL and CALLCODE. -/
-def runFrame (oracle : Oracle) (kind : String) (calldata : List UInt8)
-    (gas wei : Nat) : TestT IO Frame := do
-  let answer ← oracle.ask
-    ["frame", kind, hex calldata, toString gas, toString wei]
+/-- A frame that the oracle ran for a command. -/
+def askFrame (oracle : Oracle) (words : List String) : TestT IO Frame := do
+  let answer ← oracle.ask words
   match answer.splitOn "\t" with
   | [status, output, used, inputs, error, flag, returned, touched, opcodes] =>
     match unhex? output, used.toNat?, parseInputs inputs, unhex? returned with
@@ -289,6 +285,13 @@ def runFrame (oracle : Oracle) (kind : String) (calldata : List UInt8)
         touched, if opcodes = "-" then [] else opcodes.splitOn ","⟩
     | _, _, _, _ => failWith s!"the oracle answered {answer.take 200}"
   | _ => failWith s!"the oracle answered {answer.take 200}"
+
+/-- The verifier's frame with `gas`: for the kind `direct` the message
+itself, else the call of that kind that a forwarder makes.  `wei` goes with
+the message, and from the forwarder with CALL and CALLCODE. -/
+def runFrame (oracle : Oracle) (kind : String) (calldata : List UInt8)
+    (gas wei : Nat) : TestT IO Frame :=
+  askFrame oracle ["frame", kind, hex calldata, toString gas, toString wei]
 
 /-- Whether an instruction reads its operands, the memory, the code, and the
 data and the value of the call, and nothing else: not the state, the block,
@@ -334,5 +337,61 @@ def limitedAs (ample : Result) (gas : Nat) (frame : Frame) :
     result.gas === gas
     ensure (result.inputs.isPrefixOf ample.inputs)
       "out of gas, the verifier hashed what the call does not"
+
+/-- Bytes that the execution specs gave, against those expected; long ones
+are cut in the report. -/
+def gives (name : String) (got expected : List UInt8) : TestT IO Unit :=
+  ensure (got == expected)
+    s!"{name}: the execution specs give {(hex got).take 200}, and \
+      {(hex expected).take 200} is expected"
+
+/-! ### Gas limits and call kinds -/
+
+/-- The gas of a frame, from the gas that the call uses with gas to spare. -/
+inductive GasLimit where
+  | ample
+  | exact
+  | below (count : Nat)
+  | above (count : Nat)
+  | share (permille : Nat)
+  | fixed (gas : Nat)
+  deriving Repr
+
+def GasLimit.of (used : Nat) : GasLimit → Nat
+  | .ample => 15000000
+  | .exact => used
+  | .below count => used - count
+  | .above count => used + count
+  | .share permille => used * permille / 1000
+  | .fixed gas => gas
+
+def genGasLimit : Gen GasLimit :=
+  Gen.frequency [
+    (3, pure .exact),
+    (3, pure (.below 1)),
+    (1, .below <$> Gen.nat (.constant 2 200)),
+    (1, .above <$> Gen.nat (.constant 1 200)),
+    (3, .share <$> Gen.nat (.constant 0 999)),
+    (1, .fixed <$> Gen.element [0, 1, 187, 188, 189])]
+
+/-- A call kind and the value that the verifier's frame sees through it. -/
+def genKind : Gen (String × Nat) :=
+  Gen.frequency [
+    (5, (·, 0) <$>
+      Gen.element ["call", "staticcall", "delegatecall", "callcode"]),
+    (1, do
+      let kind ← Gen.element ["call", "delegatecall", "callcode"]
+      let wei ← Gen.element [1, 10 ^ 18]
+      pure (kind, wei))]
+
+/-- The gas that a forwarder asks for the verifier, to spare most often. -/
+def genKindLimit : Gen GasLimit :=
+  Gen.frequency [
+    (4, pure .ample), (2, pure .exact), (2, pure (.below 1)),
+    (1, .share <$> Gen.nat (.constant 0 999))]
+
+/-- The direct call, or a call kind and the value that the frame sees. -/
+def genEntry : Gen (String × Nat) :=
+  Gen.frequency [(1, pure ("direct", 0)), (4, genKind)]
 
 end EvmProperty

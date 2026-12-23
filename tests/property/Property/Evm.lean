@@ -1,3 +1,4 @@
+import Property.Evm.Creation
 import Property.Evm.Game
 import Hedgehog
 
@@ -333,33 +334,6 @@ the state, the caller or the gas left.  So a call answers the same with any
 gas that is enough and through any call kind, and with too little gas it
 fails whole: there is no gas at which it answers otherwise. -/
 
-/-- The gas of a frame, from the gas that the call uses with gas to spare. -/
-inductive GasLimit where
-  | ample
-  | exact
-  | below (count : Nat)
-  | above (count : Nat)
-  | share (permille : Nat)
-  | fixed (gas : Nat)
-  deriving Repr
-
-def GasLimit.of (used : Nat) : GasLimit → Nat
-  | .ample => 15000000
-  | .exact => used
-  | .below count => used - count
-  | .above count => used + count
-  | .share permille => used * permille / 1000
-  | .fixed gas => gas
-
-def genGasLimit : Gen GasLimit :=
-  Gen.frequency [
-    (3, pure .exact),
-    (3, pure (.below 1)),
-    (1, .below <$> Gen.nat (.constant 2 200)),
-    (1, .above <$> Gen.nat (.constant 1 200)),
-    (3, .share <$> Gen.nat (.constant 0 999)),
-    (1, .fixed <$> Gen.element [0, 1, 187, 188, 189])]
-
 /-- The verifier with any gas: the answer it gives with gas to spare, for the
 same gas and the same hashes, or out of gas with nothing returned.
 
@@ -391,22 +365,6 @@ def gasLimited (v : Verifier) : Property IO :=
         (short && frame.result.inputs.isEmpty)
       classify "the call accepts with gas to spare" (ample.output = word 1)
       classify "the call reverts with gas to spare" (ample.status = "revert")
-
-/-- A call kind and the value that the verifier's frame sees through it. -/
-def genKind : Gen (String × Nat) :=
-  Gen.frequency [
-    (5, (·, 0) <$>
-      Gen.element ["call", "staticcall", "delegatecall", "callcode"]),
-    (1, do
-      let kind ← Gen.element ["call", "delegatecall", "callcode"]
-      let wei ← Gen.element [1, 10 ^ 18]
-      pure (kind, wei))]
-
-/-- The gas that a forwarder asks for the verifier, to spare most often. -/
-def genKindLimit : Gen GasLimit :=
-  Gen.frequency [
-    (4, pure .ample), (2, pure .exact), (2, pure (.below 1)),
-    (1, .share <$> Gen.nat (.constant 0 999))]
 
 /-- The verifier entered by CALL, STATICCALL, DELEGATECALL and CALLCODE.
 
@@ -446,10 +404,6 @@ def callKinds (v : Verifier) : Property IO :=
         cover 5 "the frame runs out of gas" (gas < direct.gas)
         cover 5 "the frame answers true" (frame.result.output = word 1)
         classify "the frame reverts" (frame.result.status = "revert")
-
-/-- The direct call, or a call kind and the value that the frame sees. -/
-def genEntry : Gen (String × Nat) :=
-  Gen.frequency [(1, pure ("direct", 0)), (4, genKind)]
 
 /-- A frame of the verifier, however entered and with any gas, changes
 nothing and reads its call alone.
@@ -493,6 +447,7 @@ def main (args : List String) : IO UInt32 := do
     | throw (IO.userError "the oracle gave no selector")
   let bound ← boundFrom oracle
   let v : Verifier := ⟨oracle, selector, bound, ← revertGasFrom oracle⟩
+  let d ← Deployment.load oracle
   let mode ← Mode.fromEnv
   let long := 300
   let quarter := max 25 (cases / 4)
@@ -515,6 +470,14 @@ def main (args : List String) : IO UInt32 := do
         40),
     ("a frame of the verifier changes nothing and reads its call alone",
       (((frameReadsItsCall v).withTests cases).withCoverFrom
+        long).withShrinkTries 40),
+    ("the bytecode files and the code hash of the library agree",
+      (filesAgree d).withTests 1),
+    ("the creation bytecode as a frame returns the runtime",
+      (((initcodeFrame v d).withTests cases).withCoverFrom
+        long).withShrinkTries 40),
+    ("a creation leaves the runtime at its address, or nothing",
+      (((creationLeavesRuntime v d).withTests cases).withCoverFrom
         long).withShrinkTries 40),
     ("what the keys have signed is what the three verifiers take",
       signed mode v cases)] select
