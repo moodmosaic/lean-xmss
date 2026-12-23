@@ -12,7 +12,7 @@ repository's own checks.
 | --- | --- | --- |
 | `hash-property` | `Scheme/Keccak.lean`, `Scheme/Shake.lean` | hashlib, pycryptodome, FIPS 202 |
 | `spec-property` | each function of `Scheme/Spec.lean`, its search and its costs | `evm/xmss.py`; `scripts/scheme.py` |
-| `evm-property` | the answer or the revert, every KECCAK256 input and the gas of `evm/bytecode/leanxmss.hex`, with any gas and through each call kind | `Spec.verify`, `evm/xmss.py`, a decoder model |
+| `evm-property` | the answer or the revert, every KECCAK256 input and the gas of `evm/bytecode/leanxmss.hex`, with any gas, through each call kind and at each fork from Shanghai on; the creation bytecode; the library of `evm/src/LeanXmss.sol` | `Spec.verify`, `evm/xmss.py`, a decoder model, the statements of upstream's pull request 64 |
 | `gate-property` | `scripts/check.py` on this tree and on one-change copies; the bytecode lengths in the READMEs | a change of one file; the bytecode files |
 | `slow-property` | whole signatures of the 1,024-leaf pruned key at leaves 0, 235, 1023, of a 2,048-leaf key at a leaf from 1024 on, and at the last leaves below `2^b` for `b` up to 32; `keygen` whole at `b = 10` and `11` | `evm/xmss.py`, the repository vector |
 
@@ -93,6 +93,10 @@ one property per mutation there.  The first six were recorded on `82b7ec6` and
 stand on upstream `85ea0cc`; the seventh came with the 780-byte runtime.  The
 EVM driver found no disagreement, on the vectors, on generated signatures and
 mutations, on every KECCAK256 input, on the ABI decoder model, or on gas.
+Nor did the execution specs contradict a statement that upstream's pull
+request 64 proves on the EVM model of EthLib: the answer and the gas bound of
+a call, the calls that decode, the creation, the gas that a caller forwards,
+and the forks from Shanghai on.
 [evm.md](findings/evm.md) lists what it holds; [sweeps.md](findings/sweeps.md)
 lists the mutation controls.
 

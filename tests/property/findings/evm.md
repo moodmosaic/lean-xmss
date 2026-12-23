@@ -4,7 +4,9 @@
 in the Python execution specs (EELS, fork Prague), compares its answer and
 every `KECCAK256` input with `formal/Scheme/Spec.lean` run over
 `Keccak.keccakF1600`, and compares its gas with the 20,200 warm-call bound of
-`evm/test/LeanXmss.t.sol`.
+`evm/test/LeanXmss.t.sol`.  It also runs the creation bytecode, the library
+of `evm/src/LeanXmss.sol` and a caller that forwards its gas, and the
+verifier at every fork that the specs hold from Shanghai on.
 
 No disagreement was found.
 
@@ -94,6 +96,27 @@ choice (#78), and the driver holds each revert to that false.
   its `assert`s, as `python3 -O` runs it (finding 1 of `spec.md`): it signs
   all but leaf `2^32`, and all three verifiers refuse what it signs.  After
   the refusal the last signature made still verifies.
+
+## The statements of upstream's pull request 64
+
+Pull request 64 (`evm/formal/` of the branch `formal-evm-verifier`, read at
+`f030358`) proves what the two bytecode files do on the EVM model of EthLib.
+The driver runs the same bytes in EELS and holds each statement there.  It
+reads nothing of that branch: the numbers are written in `Property/Evm/`.  On
+every case drawn, EELS says what the statements say.
+
+| Statement | Held in EELS |
+| --- | --- |
+| `answers`: 1, 0 or a revert with no output, the state and the substate kept | the answer, the call kinds and the frame, above |
+| `answers`: with 19,847 gas or more, all but 19,847 is left | [Gas](#gas) |
+| `answers_of_runFrame`: with any gas, a run that ends with no error answers the same | a call with any gas, above |
+| `processMessage_answers`, `meets_answers`: a whole message call, and a callee under the call rules | the direct call and the call kinds, above |
+| `keccak256_eq`: the Keccak-256 of EthLib is that of `formal/` | every KECCAK256 input of a call, above; `hash-property` holds that of `formal/` to hashlib |
+| `decode_eq_some` | [Call data](#call-data) |
+| `initcode_returns_code`, `initcode_reverts_of_value` | [Creation](#creation) |
+| 20,262 and 22,762 gas before a call forward the bound | [The gas a caller forwards](#the-gas-a-caller-forwards) |
+| from Shanghai on | [Forks](#forks) |
+| `meets_answers_meter`: the state gas meter of EIP-8037 | not run: the specs hold no fork with it |
 
 ## Creation
 
