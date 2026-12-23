@@ -53,7 +53,7 @@ lake exe hash-property      # 100 cases of each property
 lake exe spec-property
 lake exe evm-property
 lake exe gate-property
-lake exe slow-property
+lake exe slow-property      # 1 case of each, minutes
 ```
 
 The EVM oracle reads `evm/bytecode/leanxmss.hex`; it needs no `forge build`.
